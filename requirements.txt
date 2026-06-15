@@ -2,7 +2,7 @@
 hidapi==0.14.0.post4   # ASRock Polychrome USB (mobo + AIO)
 pystray==0.19.5        # system tray
 Pillow==10.4.0         # tray icon rendering
-pywin32==306           # Startup shortcut creation (Windows only)
+pywin32>=306           # Startup shortcut creation (Windows only)
 
 # Dev/build only:
 # pyinstaller==6.10.0
