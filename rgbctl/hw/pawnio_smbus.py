@@ -6,10 +6,10 @@ lives in this file, so the safety controls live here too:
 
   SECURITY §1  Module authenticity: the .bin is hashed (SHA-256) and compared to a
                pinned value before `pawnio_load`. Fail closed if missing/mismatched.
-  SECURITY §2  WRITE ALLOWLIST (brick prevention): DDR5 SPD EEPROM sits at 0x50–0x57 on
+  SECURITY §2  WRITE ALLOWLIST (brick prevention): DDR5 SPD EEPROM sits at 0x50-0x57 on
                the same bus; a stray write there can permanently corrupt RAM. Every
                write is rejected unless the target address is an RGB controller
-               (0x70–0x77). No caller can bypass this — it is enforced at the lowest
+               (0x70-0x77). No caller can bypass this — it is enforced at the lowest
                method, not in the backend.
 
 PawnIO C ABI (from PawnIOLib):
@@ -45,7 +45,12 @@ HANDLE = ctypes.c_void_p
 PHANDLE = ctypes.POINTER(ctypes.c_void_p)
 HRESULT = ctypes.c_long
 
-PAWNIO_DLL = "PawnIOLib"  # installed system-wide by PawnIO setup
+# PawnIO installs to a dedicated directory not added to PATH by default.
+_PAWNIO_DLL_CANDIDATES = [
+    "PawnIOLib",                                         # on PATH or system32
+    r"C:\Program Files\PawnIO\PawnIOLib.dll",
+    r"C:\Program Files (x86)\PawnIO\PawnIOLib.dll",
+]
 
 
 class WriteNotAllowed(Exception):
@@ -61,10 +66,16 @@ class PawnIOSMBus:
     # --- lifecycle ---
 
     def open(self) -> bool:
-        try:
-            self._dll = ctypes.WinDLL(PAWNIO_DLL)
-        except Exception as e:
-            log.info("PawnIOLib not available (is PawnIO installed?): %s", e)
+        for candidate in _PAWNIO_DLL_CANDIDATES:
+            try:
+                self._dll = ctypes.WinDLL(candidate)
+                log.info("Loaded PawnIOLib from: %s", candidate)
+                break
+            except Exception:
+                continue
+        if self._dll is None:
+            log.info("PawnIOLib not found (is PawnIO installed?). Searched: %s",
+                     ", ".join(_PAWNIO_DLL_CANDIDATES))
             return False
         self._setup_argtypes()
 
@@ -143,7 +154,7 @@ class PawnIOSMBus:
             where = "SPD EEPROM" if addr in SPD_RANGE else "non-RGB address"
             raise WriteNotAllowed(
                 f"Blocked SMBus write to 0x{addr:02X} ({where}). Writes are restricted "
-                f"to RGB controllers 0x70–0x77 to prevent hardware corruption.")
+                f"to RGB controllers 0x70-0x77 to prevent hardware corruption.")
 
     # public, allowlist-guarded
     def write_byte_data(self, addr: int, cmd: int, value: int) -> None:
@@ -154,7 +165,7 @@ class PawnIOSMBus:
         self._guard_write(addr)
         self._xfer(addr, I2C_SMBUS_WRITE, cmd, I2C_SMBUS_WORD_DATA, value)
 
-    # reads are unrestricted (detection probes 0x70–0x77 only in practice)
+    # reads are unrestricted (detection probes 0x70-0x77 only in practice)
     def read_byte_data(self, addr: int, cmd: int) -> int:
         return self._xfer(addr, I2C_SMBUS_READ, cmd, I2C_SMBUS_BYTE_DATA)
 

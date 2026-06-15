@@ -13,7 +13,7 @@ Protocol (ported from OpenRGB ASRockPolychromeUSBController.cpp):
       buf[5..7] = g, r, b  (RGSwap is disabled after init, so green/red are swapped)
       buf[8] = speed  (0x00 fastest .. 0xFF slowest)
   LED-count config read (READ_HEADER 0x14 / LEDCOUNT_CFG 0x02) tells which zones exist;
-  a zone byte of 0x1E means "not present".
+  a zone byte of 0x1E means not present.
 
 The AIO ARGB lives on one of the ARGB headers, so controlling ARGB1/ARGB2 controls it.
 v1 drives whole-zone color + the board's hardware effect modes (lowest input lag, no
@@ -41,7 +41,6 @@ READ_HEADER = 0x14
 LEDCOUNT_CFG = 0x02
 ZONE_UNAVAILABLE = 0x1E
 
-# zone id -> friendly name (OpenRGB enum order)
 ZONES = {
     0x00: "RGB Header 1",
     0x01: "RGB Header 2",
@@ -53,18 +52,16 @@ ZONES = {
     0x07: "Audio / ARGB Header 3",
 }
 
-# our mode name -> Polychrome hardware mode byte
 MODE_MAP = {
     "static": 0x01,
     "breathing": 0x02,
     "strobe": 0x03,
-    "cycle": 0x04,      # spectrum cycle
+    "cycle": 0x04,
     "rainbow": 0x0E,
 }
 
 
 def _speed_byte(speed: int) -> int:
-    # our 1(slow)..10(fast) -> 0xFF(slow)..0x00(fast)
     speed = max(1, min(10, speed))
     return round((10 - speed) / 9 * 0xFF)
 
@@ -76,7 +73,7 @@ class PolychromeUSBDevice(BaseDevice):
                  for zid in zone_ids.values()]
         super().__init__("polychrome-usb", "ASRock Polychrome (USB)", "USB", zones)
         self._dev = hid_dev
-        self._zone_id = zone_ids  # zone key -> zone id byte
+        self._zone_id = zone_ids
 
     def _write(self, zone_colors: dict[str, RGB], mode: str, speed: int) -> None:
         hw_mode = MODE_MAP.get(mode, 0x01)
@@ -97,8 +94,9 @@ class PolychromeUSBDevice(BaseDevice):
             try:
                 self._dev.write(bytes(buf))
                 self._dev.read(READ_LEN, timeout_ms=50)
+                log.debug("zone %s -> mode=0x%02X rgb=(%d,%d,%d)", zkey, hw_mode, color.r, color.g, color.b)
             except Exception as e:
-                log.debug("zone %s write failed: %s", zkey, e)
+                log.warning("zone %s write failed: %s", zkey, e)
 
     def close(self) -> None:
         try:
@@ -117,13 +115,21 @@ class PolychromeUSBBackend:
             log.info("hidapi not available: %s", e)
             return []
 
-        # find a Polychrome HID interface
-        path = None
-        for info in hid.enumerate(VID, PID):
-            path = info["path"]
-            break
-        if path is None:
+        # Enumerate all VID_26CE interfaces (any PID — different X870 revisions may differ).
+        # Prefer usage_page 0xFF00 (vendor-specific RGB control); fall back to first found.
+        all_ifaces = hid.enumerate(VID, 0)
+        if not all_ifaces:
+            # Some hidapi builds ignore pid=0; retry with the known PID.
+            all_ifaces = hid.enumerate(VID, PID)
+        if not all_ifaces:
             return []
+
+        preferred = next((i for i in all_ifaces if i.get("usage_page") == 0xFF00), None)
+        chosen = preferred or all_ifaces[0]
+        log.info("Polychrome USB: PID=0x%04X usage_page=0x%04X iface=%s",
+                 chosen.get("product_id", 0), chosen.get("usage_page", 0),
+                 chosen.get("interface_number", "?"))
+        path = chosen["path"]
 
         try:
             dev = hid.device()
@@ -135,18 +141,13 @@ class PolychromeUSBBackend:
 
         zone_ids, led_counts = self._probe_zones(dev)
         if not zone_ids:
-            # config read failed — fall back to the common ARGB + RGB zones so the
-            # AIO header is still controllable.
+            # config read failed — fall back to common ARGB + RGB zones
             zone_ids = {"z0": 0x00, "z2": 0x02, "z3": 0x03}
             led_counts = {}
         return [PolychromeUSBDevice(dev, zone_ids, led_counts)]
 
     def _probe_zones(self, dev) -> tuple[dict[str, int], dict[str, int]]:
-        """Read the LED-count config; present zones have a count != 0x1E.
-
-        Best-effort: the config string starts at buf[4] in the response, one byte per
-        zone id (mirroring the write layout). Any failure -> empty (caller falls back).
-        """
+        """Read the LED-count config; present zones have a count != 0x1E."""
         try:
             req = bytearray(WRITE_LEN)
             req[0x01] = READ_HEADER
