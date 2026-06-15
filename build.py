@@ -3,7 +3,7 @@
 --onedir starts faster than --onefile (no per-launch unpack) — important for the
 boot-time `--apply-quit` path. Bundles the modules/ dir (PawnIO .bin + pinned hash).
 
-SECURITY (plan §1, §8): this script verifies the bundled SmbusPIIX4.bin against its
+SECURITY (plan §1, §8): this script verifies the bundled SmbusPIIX4.p against its
 pinned SHA-256 sidecar before building, so a tampered module can't ship in a release.
 
 Run on Windows:  python build.py
@@ -17,21 +17,21 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-MODULE = ROOT / "modules" / "SmbusPIIX4.bin"
+MODULE = ROOT / "modules" / "SmbusPIIX4.p"
 MODULE_SHA = MODULE.with_suffix(".bin.sha256")
 
 
 def _verify_module() -> None:
     if not MODULE.exists() or not MODULE_SHA.exists():
-        print("WARNING: modules/SmbusPIIX4.bin or its .sha256 is missing; "
+        print("WARNING: modules/SmbusPIIX4.p or its .sha256 is missing; "
               "RAM (SMBus) control will be disabled at runtime until added.")
         return
     expected = MODULE_SHA.read_text().split()[0].strip().lower()
     actual = hashlib.sha256(MODULE.read_bytes()).hexdigest()
     if actual != expected:
-        raise SystemExit(f"ABORT: SmbusPIIX4.bin hash mismatch (expected {expected}, "
+        raise SystemExit(f"ABORT: SmbusPIIX4.p hash mismatch (expected {expected}, "
                          f"got {actual}). Refusing to build a tampered bundle.")
-    print("SmbusPIIX4.bin hash OK")
+    print("SmbusPIIX4.p hash OK")
 
 
 def main() -> int:

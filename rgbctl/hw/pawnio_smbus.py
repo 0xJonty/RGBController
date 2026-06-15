@@ -1,6 +1,6 @@
 """PawnIO SMBus transport — the single trust boundary to the kernel (plan §1, §2).
 
-PawnIO is a signed, scriptable kernel driver. We load ONE module (SmbusPIIX4.bin, AMD
+PawnIO is a signed, scriptable kernel driver. We load ONE module (SmbusPIIX4.p, AMD
 FCH) and issue SMBus transactions through it. Everything dangerous about this project
 lives in this file, so the safety controls live here too:
 
@@ -171,8 +171,8 @@ class PawnIOSMBus:
 
 
 def default_module_path() -> Path:
-    """modules/SmbusPIIX4.bin next to the app (or its PyInstaller _internal)."""
+    """modules/SmbusPIIX4.p next to the app (or its PyInstaller _internal)."""
     base = Path(os.environ.get("RGBCTL_MODULE_DIR", "")) if os.environ.get("RGBCTL_MODULE_DIR") else None
     if base:
-        return base / "SmbusPIIX4.bin"
-    return Path(__file__).resolve().parents[2] / "modules" / "SmbusPIIX4.bin"
+        return base / "SmbusPIIX4.p"
+    return Path(__file__).resolve().parents[2] / "modules" / "SmbusPIIX4.p"

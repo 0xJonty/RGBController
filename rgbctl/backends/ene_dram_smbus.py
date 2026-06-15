@@ -1,6 +1,6 @@
 """ENE DDR5 DRAM RGB backend — ADATA XPG Lancer Blade (ENE/AURA-family controller).
 
-Transport: SMBus via PawnIO on the AMD FCH (SmbusPIIX4.bin). Requires admin (kernel
+Transport: SMBus via PawnIO on the AMD FCH (SmbusPIIX4.p). Requires admin (kernel
 port I/O). Controllers enumerate at 0x70–0x77 (slot index = addr − 0x70) — the exact
 addresses the write allowlist in pawnio_smbus.py permits.
 

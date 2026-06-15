@@ -34,7 +34,7 @@ python main.pyw --apply-quit   # apply startup preset, exit (boot path)
 RGBCTL_MOCK=1 python main.pyw  # dev mode with simulated devices (any OS)
 ```
 
-RAM control additionally needs PawnIO + `SmbusPIIX4.bin` — see [modules/README.md](modules/README.md).
+RAM control additionally needs PawnIO + `SmbusPIIX4.p` — see [modules/README.md](modules/README.md).
 
 ## Build a Windows exe
 
@@ -48,7 +48,7 @@ This app does kernel-level SMBus I/O and raw GPU I2C; mistakes can corrupt hardw
 The controls below are documented at each call site. See the plan for full rationale.
 
 1. **PawnIO**: use the official *signed* edition. The app refuses to load
-   `SmbusPIIX4.bin` unless it matches a pinned SHA-256 (`*.bin.sha256`). Fail closed.
+   `SmbusPIIX4.p` unless it matches a pinned SHA-256 (`*.p.sha256`). Fail closed.
 2. **SMBus write allowlist (brick prevention)**: DDR5 SPD lives at `0x50–0x57` on the
    same bus; a stray write can permanently corrupt RAM. `hw/pawnio_smbus.py` rejects
    every write outside `0x70–0x77`, enforced at the lowest method — no caller bypass.
@@ -80,6 +80,6 @@ rgbctl/
   hw/      pawnio_smbus (SMBus trust boundary), adl_i2c (GPU)
   ui/      app (window), tray
   main.py  entrypoint (--apply-quit / --minimized / gui)
-modules/   SmbusPIIX4.bin + pinned hash (not committed)
+modules/   SmbusPIIX4.p + pinned hash (not committed)
 tests/     test_smbus_guard.py (security gate)
 ```

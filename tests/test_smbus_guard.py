@@ -17,7 +17,7 @@ from rgbctl.hw.pawnio_smbus import (
 
 def _bus():
     # Construct without opening the kernel driver; only the guard is exercised.
-    return PawnIOSMBus(module_path="/nonexistent/SmbusPIIX4.bin")
+    return PawnIOSMBus(module_path="/nonexistent/SmbusPIIX4.p")
 
 
 @pytest.mark.parametrize("addr", sorted(RGB_WRITE_ALLOWLIST))

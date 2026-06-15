@@ -74,7 +74,7 @@ Controls are documented at each call site. The critical invariants:
   outside `0x70–0x77`. DDR5 SPD EEPROM at `0x50–0x57` shares the bus — a stray write can
   brick RAM and prevent boot. The guard is the lowest method so no caller bypasses it.
   `tests/test_smbus_guard.py` is the gate; never loosen it without that test passing.
-- **Fail-closed module load**: `SmbusPIIX4.bin` only loads if its `*.bin.sha256` sidecar
+- **Fail-closed module load**: `SmbusPIIX4.p` only loads if its `*.p.sha256` sidecar
   matches. Missing/mismatched hash → refuse (RAM control disabled, app still runs).
 - **No auto-elevated autostart**: `autostart.py` writes a plain non-admin Startup shortcut
   only — an elevated no-UAC scheduled task is a Defender-flagged escalation vector.
@@ -87,5 +87,5 @@ Protocol constants are ported, not yet verified on the live rig. Confirm before 
 GPU 7-bit→8-bit address shift (`0x36`→`0x6C`) and I2C line in `hw/adl_i2c.py`; Polychrome
 zone-config parse offsets; ADATA ENE register map vs. AUDA default in `ene_dram_smbus.py`.
 
-`modules/SmbusPIIX4.bin` + its hash are machine/release-specific and gitignored — see
+`modules/SmbusPIIX4.p` + its hash are machine/release-specific and gitignored — see
 `modules/README.md` for the PawnIO setup the user must do once.
