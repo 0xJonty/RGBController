@@ -18,7 +18,7 @@ ADLX wire: Write(line=OEM, speed=100kHz, addr8=0x6C, offset=0, dataSize, data)
 
 Detection:
   - Enumerate AMD ADL adapters; keep those whose PCI subvendor == 0x1849 (ASRock).
-  - ADLX open_with_adl_ctx() finds the GPU by subvendor via ADLX GPU enumeration.
+  - ADLX open_standalone() enumerates GPUs internally, finds ASRock by subvendor.
 
 Channels: ARGB Header = 3, Top Side = 6, Fan = 7.
 Address: 7-bit 0x36 -> 8-bit 0x6C.
@@ -139,7 +139,7 @@ class ASRockGPUBackend:
             return []
 
         log.info("ASRock GPU found on ADL adapter %d — initializing ADLX I2C", asrock_adapter)
-        i2c = adlx_i2c.open_with_adl_ctx(adl._ctx)
+        i2c = adlx_i2c.open_standalone()
         if i2c is None:
             log.warning("ADLX I2C unavailable — ADL fallback (writes may not persist on hardware)")
 
