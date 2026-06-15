@@ -1,0 +1,91 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+`rgbctl` — a minimal OpenRGB-style RGB controller. Developed in WSL Ubuntu, **runs on
+Windows 11**. Targets one specific rig: ASRock X870 Pro RS mobo + Thermalright AIO (USB
+HID), ADATA XPG DDR5 RAM (SMBus via PawnIO), ASRock RX 9070 XT GPU (AMD ADL I2C). The GPU
+is unsupported by OpenRGB — its protocol comes from SignalRGB's `ASRock GPU.js` (OpenRGB
+MR #5225).
+
+## Commands
+
+```bash
+pip install -r requirements.txt
+
+RGBCTL_MOCK=1 python main.pyw     # dev mode, simulated devices — works on Linux/WSL
+python main.pyw                   # full window (real hardware, Windows)
+python main.pyw --minimized       # start hidden in tray
+python main.pyw --apply-quit      # apply startup preset and exit (boot path)
+
+python build.py                   # PyInstaller --onedir bundle -> dist/rgbctl/ (Windows)
+```
+
+Tests (security gate — verifies the SMBus write allowlist):
+```bash
+python -m pytest tests/test_smbus_guard.py -q          # needs: pip install pytest
+python -m pytest tests/test_smbus_guard.py::test_spd_addresses_blocked -q   # single test
+```
+pytest is not installed in the dev env by default. The guard can also be exercised
+directly via `PawnIOSMBus._guard_write(addr)` if pytest is unavailable.
+
+## Architecture
+
+The whole design exists to keep device-specific code isolated behind one interface so the
+UI, presets, and effect engine never branch on hardware. Read these together:
+
+- **`core/device.py`** — the contract. `Backend.detect() -> [Device]`; `Device` has
+  `id/name/bus/zones/calibration` + `apply(zone_colors, mode, speed)`. `BaseDevice`
+  implements calibration and delegates the wire write to subclass `_write()`. Adding
+  hardware = one new `Backend`/`BaseDevice` subclass; nothing else changes.
+- **`core/registry.py`** — `detect()` instantiates every backend and wraps each
+  `detect()` so a missing DLL / no admin / absent device contributes **zero** devices
+  instead of raising. This graceful-degrade is why the app launches anywhere (and why all
+  backends import cleanly on Linux despite Windows-only DLLs — the DLL touch is inside
+  `detect()`/`open()`, never at import).
+- **`core/engine.py`** — the single effect engine. `static` mode writes once and idles at
+  0% CPU; animated modes run one 30 Hz background thread that computes each zone's frame
+  via `core/color.py` and calls every device's `apply()`. Backends contain **no** effect
+  logic. `engine.base`/`engine.enabled` are the source of truth for per-zone state.
+- **`core/color.py`** — `RGB` (clamped on construction), `Calibration`, and
+  `effect_frame()` (pure function: mode + elapsed time + base color -> tick color).
+- **`core/presets.py`** — JSON only, never pickle. `Preset.from_json` validates and
+  clamps every field on load (untrusted-input boundary). Stored under `%APPDATA%/rgbctl`.
+
+Backends (`backends/`) each port a real protocol — see the module docstring for the wire
+format and its source (OpenRGB / frugalRGB / SignalRGB MR #5225):
+- `polychrome_usb.py` (HID VID `0x26CE`) · `asrock_gpu_adl.py` (ADL I2C) ·
+  `ene_dram_smbus.py` (PawnIO SMBus) · `mock.py` (gated on `RGBCTL_MOCK=1`).
+
+Transports (`hw/`): `pawnio_smbus.py` (kernel SMBus) and `adl_i2c.py` (GPU I2C ctypes).
+
+UI (`ui/`): `app.py` Tkinter window (device list left, zone cards right); `tray.py`
+pystray icon in a daemon thread (Tkinter owns the main thread, so tray actions marshal
+back via `root.after`). Both pystray and hidapi are optional — absence degrades, not crashes.
+
+## Security — do not weaken these
+
+This app does kernel SMBus I/O and raw GPU I2C; mistakes can permanently corrupt hardware.
+Controls are documented at each call site. The critical invariants:
+
+- **SMBus write allowlist** (`hw/pawnio_smbus.py`): `_guard_write` rejects every write
+  outside `0x70–0x77`. DDR5 SPD EEPROM at `0x50–0x57` shares the bus — a stray write can
+  brick RAM and prevent boot. The guard is the lowest method so no caller bypasses it.
+  `tests/test_smbus_guard.py` is the gate; never loosen it without that test passing.
+- **Fail-closed module load**: `SmbusPIIX4.bin` only loads if its `*.bin.sha256` sidecar
+  matches. Missing/mismatched hash → refuse (RAM control disabled, app still runs).
+- **No auto-elevated autostart**: `autostart.py` writes a plain non-admin Startup shortcut
+  only — an elevated no-UAC scheduled task is a Defender-flagged escalation vector.
+- GPU writes validate ASRock subvendor `0x1849` before issuing; Save-to-Hardware (NVRAM
+  flash) is explicit-action only, never during normal color changes.
+
+## Hardware-validation TODOs
+
+Protocol constants are ported, not yet verified on the live rig. Confirm before trusting:
+GPU 7-bit→8-bit address shift (`0x36`→`0x6C`) and I2C line in `hw/adl_i2c.py`; Polychrome
+zone-config parse offsets; ADATA ENE register map vs. AUDA default in `ene_dram_smbus.py`.
+
+`modules/SmbusPIIX4.bin` + its hash are machine/release-specific and gitignored — see
+`modules/README.md` for the PawnIO setup the user must do once.

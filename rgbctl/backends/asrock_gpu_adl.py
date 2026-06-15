@@ -1,0 +1,108 @@
+"""ASRock GPU RGB backend — RX 9070 XT Steel Legend (Navi 48) via AMD ADL I2C.
+
+OpenRGB does not support this card; the protocol was reverse-engineered from SignalRGB's
+"ASRock GPU.js" plugin and landed in OpenRGB MR #5225 (tested on this exact GPU).
+
+Detection (plan §5):
+  - Enumerate AMD ADL adapters; keep those whose PCI subvendor == 0x1849 (ASRock).
+  - Probe I2C address 0x36 (7-bit) — WriteQuick / zero-length write.
+
+Control:
+  - Command 0x10, subcmd = channel index.
+  - Payload: [cmd, channel, mode, R, G, B, brightness, speed, direction]
+  - Channels: ARGB Header = 3, Top Side = 6, Fan = 7.
+
+Address note: ADL takes an 8-bit address; 7-bit 0x36 -> 0x6C. Confirm on hardware.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from ..core.color import RGB
+from ..core.device import BaseDevice, Zone
+from ..hw.adl_i2c import ADL
+
+log = logging.getLogger("rgbctl.gpu")
+
+ASROCK_SUBVENDOR = 0x1849
+I2C_ADDR_7BIT = 0x36
+I2C_ADDR_8BIT = I2C_ADDR_7BIT << 1  # 0x6C — ADL expects 8-bit; verify on RX 9070 XT
+
+CMD_COLOR = 0x10
+
+# our zone key -> ASRock channel index
+CHANNELS = {
+    "argb": 3,   # ARGB Header
+    "top": 6,    # Top Side
+    "fan": 7,    # Fan
+}
+CHANNEL_NAMES = {"argb": "ARGB Header", "top": "Top Side", "fan": "Fan"}
+
+# our mode name -> ASRock mode byte (0x01 direct/static; effects handled host-side)
+MODE_DIRECT = 0x01
+
+
+def _speed_byte(speed: int) -> int:
+    return max(1, min(10, speed))
+
+
+class ASRockGPUDevice(BaseDevice):
+    def __init__(self, adl: ADL, adapter_index: int):
+        zones = [Zone(k, CHANNEL_NAMES[k]) for k in CHANNELS]
+        super().__init__("asrock-gpu", "ASRock RX 9070 XT (GPU I2C)", "GPU I2C", zones)
+        self._adl = adl
+        self._idx = adapter_index
+
+    def _write(self, zone_colors: dict[str, RGB], mode: str, speed: int) -> None:
+        spd = _speed_byte(speed)
+        for zkey, color in zone_colors.items():
+            channel = CHANNELS.get(zkey)
+            if channel is None:
+                continue
+            # Host-side effects already produced the per-tick color, so the controller
+            # is always driven in direct mode; brightness folded into the RGB upstream.
+            payload = bytes([
+                CMD_COLOR, channel, MODE_DIRECT,
+                color.r, color.g, color.b,
+                0xFF,        # brightness (full; calibration applied upstream)
+                spd, 0x00,   # speed, direction
+            ])
+            ok = False
+            for _ in range(2):  # ADL bad-write retry, then give up on this zone
+                if self._adl.write(self._idx, I2C_ADDR_8BIT, payload):
+                    ok = True
+                    break
+            if not ok:
+                log.debug("GPU zone %s write failed", zkey)
+
+    def close(self) -> None:
+        pass  # ADL lifetime owned by the backend
+
+
+class ASRockGPUBackend:
+    name = "asrock_gpu_adl"
+
+    def __init__(self):
+        self._adl: ADL | None = None
+
+    def detect(self) -> list[ASRockGPUDevice]:
+        adl = ADL()
+        if not adl.open():
+            return []
+        self._adl = adl
+        devices: list[ASRockGPUDevice] = []
+        for ad in adl.adapters():
+            if ad.subvendor != ASROCK_SUBVENDOR:
+                continue
+            # Identity confirmed by subvendor; probe the controller address.
+            if not adl.probe(ad.index, I2C_ADDR_8BIT):
+                log.info("ASRock adapter %d: no RGB controller at 0x36", ad.index)
+                continue
+            log.info("ASRock GPU RGB controller found on adapter %d", ad.index)
+            devices.append(ASRockGPUDevice(adl, ad.index))
+            break  # single GPU
+        if not devices:
+            adl.close()
+            self._adl = None
+        return devices

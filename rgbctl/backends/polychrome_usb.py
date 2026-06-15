@@ -1,0 +1,174 @@
+"""ASRock Polychrome USB backend — motherboard onboard RGB + ARGB headers (incl. AIO).
+
+Transport: USB HID, VID 0x26CE PID 0x01A2. No admin required. Confirmed present on the
+user's X870 Pro RS (Device Manager shows VID_26CE).
+
+Protocol (ported from OpenRGB ASRockPolychromeUSBController.cpp):
+  65-byte HID write (byte[0] = report id 0x00), then 64-byte read.
+  SET_ZONE (0x10) packet:
+      buf[1] = 0x10 (SET_ZONE)
+      buf[3] = zone id (see ZONES)
+      buf[4] = mode   (0x01 static, 0x02 breathing, 0x03 strobe,
+                       0x04 spectrum-cycle, 0x0E rainbow)
+      buf[5..7] = g, r, b  (RGSwap is disabled after init, so green/red are swapped)
+      buf[8] = speed  (0x00 fastest .. 0xFF slowest)
+  LED-count config read (READ_HEADER 0x14 / LEDCOUNT_CFG 0x02) tells which zones exist;
+  a zone byte of 0x1E means "not present".
+
+The AIO ARGB lives on one of the ARGB headers, so controlling ARGB1/ARGB2 controls it.
+v1 drives whole-zone color + the board's hardware effect modes (lowest input lag, no
+per-frame USB traffic for hardware effects). Per-LED direct streaming (0xE3/0xE4 chunk
+path) is a future enhancement; noted in README.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from ..core.color import RGB
+from ..core.device import BaseDevice, Zone
+
+log = logging.getLogger("rgbctl.polychrome")
+
+VID = 0x26CE
+PID = 0x01A2
+
+WRITE_LEN = 65
+READ_LEN = 64
+
+SET_ZONE = 0x10
+READ_HEADER = 0x14
+LEDCOUNT_CFG = 0x02
+ZONE_UNAVAILABLE = 0x1E
+
+# zone id -> friendly name (OpenRGB enum order)
+ZONES = {
+    0x00: "RGB Header 1",
+    0x01: "RGB Header 2",
+    0x02: "ARGB Header 1",
+    0x03: "ARGB Header 2",
+    0x04: "PCH",
+    0x05: "IO Cover",
+    0x06: "PCB",
+    0x07: "Audio / ARGB Header 3",
+}
+
+# our mode name -> Polychrome hardware mode byte
+MODE_MAP = {
+    "static": 0x01,
+    "breathing": 0x02,
+    "strobe": 0x03,
+    "cycle": 0x04,      # spectrum cycle
+    "rainbow": 0x0E,
+}
+
+
+def _speed_byte(speed: int) -> int:
+    # our 1(slow)..10(fast) -> 0xFF(slow)..0x00(fast)
+    speed = max(1, min(10, speed))
+    return round((10 - speed) / 9 * 0xFF)
+
+
+class PolychromeUSBDevice(BaseDevice):
+    def __init__(self, hid_dev, zone_ids: dict[str, int], led_counts: dict[str, int]):
+        zones = [Zone(f"z{zid}", ZONES.get(zid, f"Zone {zid}"),
+                      led_count=led_counts.get(f"z{zid}", 1))
+                 for zid in zone_ids.values()]
+        super().__init__("polychrome-usb", "ASRock Polychrome (USB)", "USB", zones)
+        self._dev = hid_dev
+        self._zone_id = zone_ids  # zone key -> zone id byte
+
+    def _write(self, zone_colors: dict[str, RGB], mode: str, speed: int) -> None:
+        hw_mode = MODE_MAP.get(mode, 0x01)
+        spd = _speed_byte(speed)
+        for zkey, color in zone_colors.items():
+            zid = self._zone_id.get(zkey)
+            if zid is None:
+                continue
+            buf = bytearray(WRITE_LEN)
+            buf[0x01] = SET_ZONE
+            buf[0x03] = zid
+            buf[0x04] = hw_mode
+            # RGSwap disabled after init -> send g, r, b
+            buf[0x05] = color.g
+            buf[0x06] = color.r
+            buf[0x07] = color.b
+            buf[0x08] = spd
+            try:
+                self._dev.write(bytes(buf))
+                self._dev.read(READ_LEN, timeout_ms=50)
+            except Exception as e:
+                log.debug("zone %s write failed: %s", zkey, e)
+
+    def close(self) -> None:
+        try:
+            self._dev.close()
+        except Exception:
+            pass
+
+
+class PolychromeUSBBackend:
+    name = "polychrome_usb"
+
+    def detect(self) -> list[PolychromeUSBDevice]:
+        try:
+            import hid
+        except Exception as e:
+            log.info("hidapi not available: %s", e)
+            return []
+
+        # find a Polychrome HID interface
+        path = None
+        for info in hid.enumerate(VID, PID):
+            path = info["path"]
+            break
+        if path is None:
+            return []
+
+        try:
+            dev = hid.device()
+            dev.open_path(path)
+            dev.set_nonblocking(False)
+        except Exception as e:
+            log.warning("failed opening Polychrome USB: %s", e)
+            return []
+
+        zone_ids, led_counts = self._probe_zones(dev)
+        if not zone_ids:
+            # config read failed — fall back to the common ARGB + RGB zones so the
+            # AIO header is still controllable.
+            zone_ids = {"z0": 0x00, "z2": 0x02, "z3": 0x03}
+            led_counts = {}
+        return [PolychromeUSBDevice(dev, zone_ids, led_counts)]
+
+    def _probe_zones(self, dev) -> tuple[dict[str, int], dict[str, int]]:
+        """Read the LED-count config; present zones have a count != 0x1E.
+
+        Best-effort: the config string starts at buf[4] in the response, one byte per
+        zone id (mirroring the write layout). Any failure -> empty (caller falls back).
+        """
+        try:
+            req = bytearray(WRITE_LEN)
+            req[0x01] = READ_HEADER
+            req[0x03] = LEDCOUNT_CFG
+            dev.write(bytes(req))
+            resp = dev.read(READ_LEN, timeout_ms=200)
+        except Exception as e:
+            log.debug("zone probe failed: %s", e)
+            return {}, {}
+        if not resp:
+            return {}, {}
+
+        zone_ids: dict[str, int] = {}
+        led_counts: dict[str, int] = {}
+        for zid in ZONES:
+            idx = 4 + zid
+            if idx >= len(resp):
+                break
+            count = resp[idx]
+            if count == ZONE_UNAVAILABLE or count == 0:
+                continue
+            key = f"z{zid}"
+            zone_ids[key] = zid
+            led_counts[key] = count
+        return zone_ids, led_counts
