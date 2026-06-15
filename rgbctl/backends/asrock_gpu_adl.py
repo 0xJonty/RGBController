@@ -60,13 +60,19 @@ class ASRockGPUDevice(BaseDevice):
             channel = CHANNELS.get(zkey)
             if channel is None:
                 continue
-            # Host-side effects already produced the per-tick color, so the controller
-            # is always driven in direct mode; brightness folded into the RGB upstream.
+            # Packet layout per SignalRGB ASRock GPU.js SetChannelColor / WriteBlock:
+            #   [cmd, 0x00, channel, mode, R, G, B, brightness=0x80, 0xFF, direction, speed]
+            # The 0x00 at [1] and 0xFF at [8] are required — device ignores writes without them.
             payload = bytes([
-                CMD_COLOR, channel, MODE_DIRECT,
+                CMD_COLOR,   # 0x10
+                0x00,        # reserved (SignalRGB always 0 here)
+                channel,
+                MODE_DIRECT, # 0x01
                 color.r, color.g, color.b,
-                0xFF,        # brightness (full; calibration applied upstream)
-                spd, 0x00,   # speed, direction
+                0x80,        # brightness = 128 (SignalRGB default)
+                0xFF,        # required constant
+                0x00,        # direction
+                spd,
             ])
             ok = False
             for _ in range(2):  # ADL bad-write retry, then give up on this zone
