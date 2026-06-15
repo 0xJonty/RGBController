@@ -3,11 +3,12 @@
 Tkinter (stdlib) keeps the bundle tiny. Layout:
   +------------------+-----------------------------------+
   | Devices          | <Device name>  [bus]              |
-  |  > Mobo (USB)    |  Mode: [static v]  Speed: [---]   |
-  |  > RAM  (SMBus)  |  +-----------+  +-----------+      |
-  |  > GPU  (I2C)    |  | Logo  [x] |  | AIO   [x] |      |
-  |                  |  | [color]   |  | [color]   |      |
+  |  > Mobo (USB)    |  +-----------+  +-----------+      |
+  |  > RAM  (SMBus)  |  | Logo  [x] |  | AIO   [x] |      |
+  |  > GPU  (I2C)    |  | [color]   |  | [color]   |      |
   +------------------+-----------------------------------+
+  | Mode (all devices): [static v]  Speed: [---]         |
+  +-------------------------------------------------------+
 Color edits route through the Engine so static changes apply instantly and animated
 modes restart cleanly.
 """
@@ -40,6 +41,20 @@ class App:
     # --- layout ---
 
     def _build(self) -> None:
+        # bottom: global mode + speed bar (affects all devices)
+        gbar = ttk.Frame(self.root, padding=(8, 4))
+        gbar.pack(side=tk.BOTTOM, fill=tk.X)
+        ttk.Label(gbar, text="Mode (all devices):").pack(side=tk.LEFT)
+        self.mode_var = tk.StringVar(value=self.engine.mode)
+        mode_cb = ttk.Combobox(gbar, values=list(MODES), textvariable=self.mode_var,
+                               state="readonly", width=12)
+        mode_cb.pack(side=tk.LEFT, padx=4)
+        mode_cb.bind("<<ComboboxSelected>>", lambda e: self._on_mode())
+        ttk.Label(gbar, text="Speed:").pack(side=tk.LEFT, padx=(12, 2))
+        self.speed_var = tk.IntVar(value=self.engine.speed)
+        ttk.Scale(gbar, from_=1, to=10, variable=self.speed_var, orient=tk.HORIZONTAL,
+                  length=120, command=lambda e: self._on_mode()).pack(side=tk.LEFT)
+
         # left: device list
         left = ttk.Frame(self.root, padding=8)
         left.pack(side=tk.LEFT, fill=tk.Y)
@@ -85,20 +100,6 @@ class App:
 
         ttk.Label(self.right, text=device.name, font=("", 13, "bold")).pack(anchor=tk.W)
         ttk.Label(self.right, text=f"Bus: {device.bus}", foreground="#888").pack(anchor=tk.W)
-
-        # mode + speed (global to the engine, shown per-device for convenience)
-        modebar = ttk.Frame(self.right)
-        modebar.pack(fill=tk.X, pady=8)
-        ttk.Label(modebar, text="Mode:").pack(side=tk.LEFT)
-        self.mode_var = tk.StringVar(value=self.engine.mode)
-        mode_cb = ttk.Combobox(modebar, values=list(MODES), textvariable=self.mode_var,
-                               state="readonly", width=12)
-        mode_cb.pack(side=tk.LEFT, padx=4)
-        mode_cb.bind("<<ComboboxSelected>>", lambda e: self._on_mode())
-        ttk.Label(modebar, text="Speed:").pack(side=tk.LEFT, padx=(12, 2))
-        self.speed_var = tk.IntVar(value=self.engine.speed)
-        ttk.Scale(modebar, from_=1, to=10, variable=self.speed_var, orient=tk.HORIZONTAL,
-                  length=120, command=lambda e: self._on_mode()).pack(side=tk.LEFT)
 
         # zone cards grid
         grid = ttk.Frame(self.right)

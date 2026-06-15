@@ -1,18 +1,27 @@
-"""ASRock GPU RGB backend — RX 9070 XT Steel Legend (Navi 48) via AMD ADL I2C.
+"""ASRock GPU RGB backend — RX 9070 XT Steel Legend (Navi 48) via AMD ADLX I2C.
 
 OpenRGB does not support this card; the protocol was reverse-engineered from SignalRGB's
 "ASRock GPU.js" plugin and landed in OpenRGB MR #5225 (tested on this exact GPU).
 
-Detection (plan §5):
+SignalRGB uses ADLX (amdadlx64.dll) not the older ADL (atiadlxx.dll) for GPU I2C.
+ADL's WriteAndReadI2C silently returns OK without touching hardware on newer RDNA GPUs.
+ADLX's IADLXI2C::Write does a real wire transaction.
+
+SignalRGB packet format (from ASRock GPU.js):
+  WriteBlock(register=0, maxLen=12, packet):
+    packet = [0x10, 0x00, channel, ...data]
+  Color packet data = [1, R, G, B, 128, 255, 0, speed]
+  Init: WriteReadBlock(0x14, 0x02) then WriteReadBlock(0x14, 0x01)
+
+ADLX wire: Write(line=OEM, speed=100kHz, addr8=0x6C, offset=0, dataSize, data)
+  offset=0 maps to SignalRGB's register=0; no count byte.
+
+Detection:
   - Enumerate AMD ADL adapters; keep those whose PCI subvendor == 0x1849 (ASRock).
-  - Probe I2C address 0x36 (7-bit) — WriteQuick / zero-length write.
+  - ADLX open_with_adl_ctx() finds the GPU by subvendor via ADLX GPU enumeration.
 
-Control:
-  - Command 0x10, subcmd = channel index.
-  - Payload: [cmd, channel, mode, R, G, B, brightness, speed, direction]
-  - Channels: ARGB Header = 3, Top Side = 6, Fan = 7.
-
-Address note: ADL takes an 8-bit address; 7-bit 0x36 -> 0x6C. Confirm on hardware.
+Channels: ARGB Header = 3, Top Side = 6, Fan = 7.
+Address: 7-bit 0x36 -> 8-bit 0x6C.
 """
 
 from __future__ import annotations
@@ -22,16 +31,16 @@ import logging
 from ..core.color import RGB
 from ..core.device import BaseDevice, Zone
 from ..hw.adl_i2c import ADL
+from ..hw import adlx_i2c
 
 log = logging.getLogger("rgbctl.gpu")
 
 ASROCK_SUBVENDOR = 0x1849
-I2C_ADDR_7BIT = 0x36
-I2C_ADDR_8BIT = I2C_ADDR_7BIT << 1  # 0x6C — ADL expects 8-bit; verify on RX 9070 XT
+I2C_ADDR_8BIT = 0x6C  # 7-bit 0x36 << 1
 
 CMD_COLOR = 0x10
+MODE_DIRECT = 0x01
 
-# our zone key -> ASRock channel index
 CHANNELS = {
     "argb": 3,   # ARGB Header
     "top": 6,    # Top Side
@@ -39,30 +48,42 @@ CHANNELS = {
 }
 CHANNEL_NAMES = {"argb": "ARGB Header", "top": "Top Side", "fan": "Fan"}
 
-# our mode name -> ASRock mode byte (0x01 direct/static; effects handled host-side)
-MODE_DIRECT = 0x01
-
 
 def _speed_byte(speed: int) -> int:
     return max(1, min(10, speed))
 
 
 class ASRockGPUDevice(BaseDevice):
-    def __init__(self, adl: ADL, adapter_index: int):
+    def __init__(self, adl: ADL, adl_adapter_index: int, i2c: adlx_i2c.ADLXI2C | None):
         zones = [Zone(k, CHANNEL_NAMES[k]) for k in CHANNELS]
         super().__init__("asrock-gpu", "ASRock RX 9070 XT (GPU I2C)", "GPU I2C", zones)
         self._adl = adl
-        self._idx = adapter_index
+        self._idx = adl_adapter_index
+        self._i2c = i2c  # ADLX I2C; None = fall back to ADL (limited)
         self._initialize()
 
+    # ------------------------------------------------------------------ wire helpers
+
+    def _i2c_write(self, data: bytes) -> bool:
+        """Write packet via ADLX (preferred) or ADL (fallback)."""
+        if self._i2c is not None:
+            return self._i2c.write(I2C_ADDR_8BIT, 0, data)
+        return self._adl.write(self._idx, I2C_ADDR_8BIT, data)
+
+    def _i2c_read(self, length: int) -> bytes | None:
+        """Read via ADLX (preferred) or ADL (fallback)."""
+        if self._i2c is not None:
+            return self._i2c.read(I2C_ADDR_8BIT, 0, length)
+        return self._adl.read(self._idx, I2C_ADDR_8BIT, length)
+
+    # ------------------------------------------------------------------ protocol
+
     def _initialize(self) -> None:
-        """Mirror SignalRGB Initialize(): send 0x14 queries to exit autonomous firmware mode."""
-        # SignalRGB calls getChannelLedCounts (0x02) then getEnabledChannels (0x01).
-        # These appear to switch the controller from onboard spectrum to I2C-controlled mode.
+        """Mirror SignalRGB Initialize(): 0x14 queries switch GPU from autonomous to I2C mode."""
         for subcmd in (0x02, 0x01):
-            inner = bytes([0x14, 0x00, subcmd])
-            self._adl.write(self._idx, I2C_ADDR_8BIT, bytes([len(inner)]) + inner)
-            resp = self._adl.read(self._idx, I2C_ADDR_8BIT, 12)
+            pkt = bytes([0x14, 0x00, subcmd])
+            self._i2c_write(pkt)
+            resp = self._i2c_read(12)
             log.info("GPU init 0x14/0x%02X resp: %s", subcmd, resp.hex() if resp else "None")
 
     def _write(self, zone_colors: dict[str, RGB], mode: str, speed: int) -> None:
@@ -71,39 +92,27 @@ class ASRockGPUDevice(BaseDevice):
             channel = CHANNELS.get(zkey)
             if channel is None:
                 continue
-            # SignalRGB calls bus.WriteBlock(register=0, maxLen=12, packet) where:
-            #   packet = [cmd=0x10, 0x00, channel, mode, R, G, B, 0x80, 0xFF, direction, speed]
-            # ADLX's WriteBlock does an SMBus block write: [register, count, data...].
-            # ADL's WriteAndReadI2C with iOffset=0 maps to: [iOffset, data...] — NO count byte.
-            # Hypothesis: prepend len(packet) as a count byte to match ADLX SMBus block write.
-            inner = bytes([
+            # Mirrors SignalRGB WriteBlock(register=0, maxLen=12, packet):
+            #   packet = [CMD_COLOR, 0x00, channel, mode, R, G, B, 128, 255, direction, speed]
+            # ADLX Write(offset=0, data=packet) — no count byte.
+            pkt = bytes([
                 CMD_COLOR,   # 0x10
-                0x00,        # packet[1] reserved
+                0x00,
                 channel,
                 MODE_DIRECT, # 0x01
                 color.r, color.g, color.b,
-                0x80,        # brightness = 128
+                0x80,        # brightness 128
                 0xFF,        # constant
                 0x00,        # direction
                 spd,
             ])
-            payload = bytes([len(inner)]) + inner  # SMBus block write: count byte prepended
-            ok = False
-            for _ in range(2):  # ADL bad-write retry, then give up on this zone
-                if self._adl.write(self._idx, I2C_ADDR_8BIT, payload):
-                    ok = True
-                    break
-            verify = self._adl.read(self._idx, I2C_ADDR_8BIT, 12)
-            if ok:
-                log.info("GPU zone %s -> rgb=(%d,%d,%d) written | verify=%s",
-                         zkey, color.r, color.g, color.b,
-                         verify.hex() if verify else "None")
-            else:
-                log.warning("GPU zone %s write FAILED | verify=%s",
-                            zkey, verify.hex() if verify else "None")
+            ok = self._i2c_write(pkt)
+            log.info("GPU zone %s rgb=(%d,%d,%d) %s",
+                     zkey, color.r, color.g, color.b, "ok" if ok else "FAILED")
 
     def close(self) -> None:
-        pass  # ADL lifetime owned by the backend
+        if self._i2c is not None:
+            self._i2c.close()
 
 
 class ASRockGPUBackend:
@@ -117,29 +126,22 @@ class ASRockGPUBackend:
         if not adl.open():
             return []
         self._adl = adl
-        devices: list[ASRockGPUDevice] = []
+
+        asrock_adapter: int | None = None
         for ad in adl.adapters():
-            if ad.subvendor != ASROCK_SUBVENDOR:
-                continue
-            # Identity confirmed by subvendor; probe the controller address.
-            probe_data = adl.read(ad.index, I2C_ADDR_8BIT, 4)
-            if probe_data is None:
-                log.info("ASRock adapter %d: no RGB controller at 0x36 (read failed)", ad.index)
-                continue
-            log.info("ASRock GPU RGB controller found on adapter %d, id_bytes=%s",
-                     ad.index, probe_data.hex())
-            # Scan all I2C lines/addresses for non-zero responses — helps find real RGB controller
-            log.info("ASRock GPU I2C scan starting on adapter %d ...", ad.index)
-            hits = adl.scan(ad.index)
-            if hits:
-                for (line, addr8), data in sorted(hits.items()):
-                    log.info("  I2C hit: line=0x%02X addr8=0x%02X (7bit=0x%02X) data=%s",
-                             line, addr8, addr8 >> 1, data.hex())
-            else:
-                log.info("  I2C scan: no non-zero responses on OEM lines 1-3")
-            devices.append(ASRockGPUDevice(adl, ad.index))
-            break  # single GPU
-        if not devices:
+            if ad.subvendor == ASROCK_SUBVENDOR:
+                asrock_adapter = ad.index
+                break
+
+        if asrock_adapter is None:
             adl.close()
             self._adl = None
-        return devices
+            return []
+
+        log.info("ASRock GPU found on ADL adapter %d — initializing ADLX I2C", asrock_adapter)
+        i2c = adlx_i2c.open_with_adl_ctx(adl._ctx)
+        if i2c is None:
+            log.warning("ADLX I2C unavailable — ADL fallback (writes may not persist on hardware)")
+
+        dev = ASRockGPUDevice(adl, asrock_adapter, i2c)
+        return [dev]
