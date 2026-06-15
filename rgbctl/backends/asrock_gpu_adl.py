@@ -73,8 +73,10 @@ class ASRockGPUDevice(BaseDevice):
                 if self._adl.write(self._idx, I2C_ADDR_8BIT, payload):
                     ok = True
                     break
-            if not ok:
-                log.debug("GPU zone %s write failed", zkey)
+            if ok:
+                log.info("GPU zone %s -> rgb=(%d,%d,%d) written", zkey, color.r, color.g, color.b)
+            else:
+                log.warning("GPU zone %s write FAILED (ADL2_Display_WriteAndReadI2C returned non-OK)", zkey)
 
     def close(self) -> None:
         pass  # ADL lifetime owned by the backend
