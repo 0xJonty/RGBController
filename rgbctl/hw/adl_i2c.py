@@ -132,7 +132,7 @@ class ADL:
 
     def write(self, adapter_index: int, addr8: int, data: bytes) -> bool:
         """I2C write `data` to 8-bit address `addr8` on the OEM line."""
-        buf = ctypes.create_string_buffer(bytes(data), len(data))
+        buf = ctypes.create_string_buffer(bytes(data), max(1, len(data)))
         req = ADLI2C(
             iSize=ctypes.sizeof(ADLI2C),
             iLine=ADL_DL_I2C_LINE_OEM,
@@ -146,9 +146,27 @@ class ADL:
         rc = self._lib.ADL2_Display_WriteAndReadI2C(self._ctx, adapter_index, ctypes.byref(req))
         return rc == ADL_OK
 
+    def read(self, adapter_index: int, addr8: int, length: int) -> bytes | None:
+        """I2C read `length` bytes from 8-bit address `addr8` on the OEM line."""
+        buf = ctypes.create_string_buffer(length)
+        req = ADLI2C(
+            iSize=ctypes.sizeof(ADLI2C),
+            iLine=ADL_DL_I2C_LINE_OEM,
+            iAddress=addr8,
+            iOffset=0,
+            iAction=ADL_DL_I2C_ACTIONREAD,
+            iSpeed=100,  # kHz
+            iDataSize=length,
+            pcData=ctypes.cast(buf, c_char_p),
+        )
+        rc = self._lib.ADL2_Display_WriteAndReadI2C(self._ctx, adapter_index, ctypes.byref(req))
+        if rc != ADL_OK:
+            return None
+        return bytes(buf[:length])
+
     def probe(self, adapter_index: int, addr8: int) -> bool:
-        """Zero-length write = device presence test (WriteQuick equivalent)."""
-        return self.write(adapter_index, addr8, b"")
+        """Read 1 byte to test device presence (more reliable than zero-length write)."""
+        return self.read(adapter_index, addr8, 1) is not None
 
 
 def _parse_subvendor(pnp: bytes) -> int:

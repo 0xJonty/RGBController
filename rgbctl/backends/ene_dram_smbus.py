@@ -58,8 +58,12 @@ class ENEDRAMDevice(BaseDevice):
         self._bus = bus
         self._addr = addr
         self._num_leds = max(1, num_leds)
-        # put controller in direct mode once; host drives colors per tick
-        self._wreg(REG_DIRECT_SELECT, DIRECT_MODE)
+        # Effect mode with STATIC: frugalRGB shows direct mode (0x01) doesn't
+        # work for ADATA XPG — use effect mode (0x00) + mode=STATIC (0x01).
+        self._wreg(REG_DIRECT_SELECT, EFFECT_MODE)
+        self._wreg(REG_MODE, 0x01)   # STATIC
+        self._wreg(REG_SPEED, 0x04)
+        self._wreg(REG_DIRECTION, 0x00)
 
     def _wreg(self, reg: int, value: int) -> None:
         self._bus.write_word_data(self._addr, 0x00, _swap16(reg))
@@ -69,12 +73,12 @@ class ENEDRAMDevice(BaseDevice):
         color = zone_colors.get("leds")
         if color is None:
             return
-        # Direct mode: paint all LEDs to the (already effect-computed) color.
+        # ENE register order is R, B, G (not R, G, B) — confirmed from frugalRGB source.
         for i in range(self._num_leds):
             base = REG_EFFECT_COLOR + i * 3
             self._wreg(base + 0, color.r)
-            self._wreg(base + 1, color.g)
-            self._wreg(base + 2, color.b)
+            self._wreg(base + 1, color.b)
+            self._wreg(base + 2, color.g)
         self._wreg(REG_APPLY, APPLY_VAL)
 
     def save_to_hardware(self) -> None:

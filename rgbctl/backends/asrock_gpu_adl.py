@@ -98,10 +98,12 @@ class ASRockGPUBackend:
             if ad.subvendor != ASROCK_SUBVENDOR:
                 continue
             # Identity confirmed by subvendor; probe the controller address.
-            if not adl.probe(ad.index, I2C_ADDR_8BIT):
-                log.info("ASRock adapter %d: no RGB controller at 0x36", ad.index)
+            probe_data = adl.read(ad.index, I2C_ADDR_8BIT, 4)
+            if probe_data is None:
+                log.info("ASRock adapter %d: no RGB controller at 0x36 (read failed)", ad.index)
                 continue
-            log.info("ASRock GPU RGB controller found on adapter %d", ad.index)
+            log.info("ASRock GPU RGB controller found on adapter %d, id_bytes=%s",
+                     ad.index, probe_data.hex())
             devices.append(ASRockGPUDevice(adl, ad.index))
             break  # single GPU
         if not devices:
