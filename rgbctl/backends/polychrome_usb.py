@@ -38,7 +38,10 @@ READ_LEN = 64
 
 SET_ZONE = 0x10
 READ_HEADER = 0x14
+WRITE_HEADER = 0x15
 LEDCOUNT_CFG = 0x02
+RGSWAP_CFG = 0x04
+HEADER1_CFG = 0x01
 ZONE_UNAVAILABLE = 0x1E
 
 ZONES = {
@@ -91,6 +94,7 @@ class PolychromeUSBDevice(BaseDevice):
             buf[0x06] = color.r
             buf[0x07] = color.b
             buf[0x08] = spd
+            buf[0x09] = 0xFF  # brightness — 0x00 renders black regardless of color
             try:
                 n = self._dev.write(bytes(buf))
                 resp = self._dev.read(READ_LEN, timeout_ms=50)
@@ -155,28 +159,61 @@ class PolychromeUSBBackend:
             led_counts = {}
         return [PolychromeUSBDevice(dev, zone_ids, led_counts)]
 
+    def _read_header(self, dev, cfg: int) -> list[int]:
+        """Send READ_HEADER request and return response bytes."""
+        req = bytearray(WRITE_LEN)
+        req[0x01] = READ_HEADER
+        req[0x03] = cfg
+        dev.write(bytes(req))
+        resp = dev.read(READ_LEN, timeout_ms=200)
+        return list(resp) if resp else []
+
+    def _write_header(self, dev, cfg: int, data: list[int]) -> None:
+        req = bytearray(WRITE_LEN)
+        req[0x01] = WRITE_HEADER
+        req[0x03] = cfg
+        for i, b in enumerate(data):
+            req[0x04 + i] = b
+        dev.write(bytes(req))
+        dev.read(READ_LEN, timeout_ms=50)
+
     def _probe_zones(self, dev) -> tuple[dict[str, int], dict[str, int]]:
-        """Read the LED-count config; present zones have a count != 0x1E."""
+        """Read all three config tables (led counts, rgswap, availability) and init board."""
         try:
-            req = bytearray(WRITE_LEN)
-            req[0x01] = READ_HEADER
-            req[0x03] = LEDCOUNT_CFG
-            dev.write(bytes(req))
-            resp = dev.read(READ_LEN, timeout_ms=200)
+            # Table 1: max LED counts per zone (8 bytes starting at resp[4])
+            led_resp = self._read_header(dev, LEDCOUNT_CFG)
+            if not led_resp:
+                return {}, {}
+            maxleds = led_resp[4:12]
+
+            # Table 2: RGSwap bitmask (byte at resp[4])
+            rg_resp = self._read_header(dev, RGSWAP_CFG)
+            rgswap_byte = rg_resp[4] if len(rg_resp) > 4 else 0
+
+            # Table 3: zone-availability bitmask (byte at resp[4])
+            h1_resp = self._read_header(dev, HEADER1_CFG)
+            avail_byte = h1_resp[4] if len(h1_resp) > 4 else 0xFF
+
+            log.info("Polychrome init: maxleds=%s rgswap=0x%02X avail=0x%02X",
+                     maxleds, rgswap_byte, avail_byte)
+
+            # Write RGSwap config back (disables swap for headers/addressable, matches OpenRGB)
+            self._write_header(dev, RGSWAP_CFG, [rgswap_byte])
+
         except Exception as e:
             log.debug("zone probe failed: %s", e)
-            return {}, {}
-        if not resp:
             return {}, {}
 
         zone_ids: dict[str, int] = {}
         led_counts: dict[str, int] = {}
         for zid in ZONES:
-            idx = 4 + zid
-            if idx >= len(resp):
+            if zid >= len(maxleds):
                 break
-            count = resp[idx]
+            count = maxleds[zid]
             if count == ZONE_UNAVAILABLE or count == 0:
+                continue
+            # Also check the header1 availability bitmask
+            if not ((avail_byte >> zid) & 1) and avail_byte != 0:
                 continue
             key = f"z{zid}"
             zone_ids[key] = zid
