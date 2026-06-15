@@ -78,12 +78,24 @@ class ADLXI2C:
         self._system = system
         self._i2c = i2c
 
+    def is_supported(self, addr8: int) -> bool:
+        """IADLXI2C::IsSupported(line, address, &isSupported) [vtable[4]]."""
+        supported = c_int(0)
+        fn = _vtcall(self._i2c, 4, c_int, c_int, c_int, POINTER(c_int))
+        rc = fn(self._i2c, I2C_LINE_OEM, addr8, ctypes.byref(supported))
+        log.info("ADLX I2C IsSupported(line=%d, addr=0x%02x): rc=%d supported=%d",
+                 I2C_LINE_OEM, addr8, rc, supported.value)
+        return rc == ADLX_OK and supported.value != 0
+
     def write(self, addr8: int, offset: int, data: bytes) -> bool:
         """IADLXI2C::Write(line, speed, address, offset, dataSize, data)."""
         buf = ctypes.create_string_buffer(bytes(data), len(data))
         fn = _vtcall(self._i2c, 7, c_int, c_int, c_int, c_int, c_int, c_int, c_void_p)
         rc = fn(self._i2c, I2C_LINE_OEM, 100, addr8, offset, len(data),
                 ctypes.cast(buf, c_void_p))
+        if rc != ADLX_OK:
+            log.warning("ADLX Write(addr=0x%02x offset=%d len=%d) rc=%d",
+                        addr8, offset, len(data), rc)
         return rc == ADLX_OK
 
     def read(self, addr8: int, offset: int, length: int) -> bytes | None:
@@ -93,6 +105,8 @@ class ADLXI2C:
         rc = fn(self._i2c, I2C_LINE_OEM, 100, addr8, offset, length,
                 ctypes.cast(buf, c_void_p))
         if rc != ADLX_OK:
+            log.warning("ADLX Read(addr=0x%02x offset=%d len=%d) rc=%d",
+                        addr8, offset, length, rc)
             return None
         return bytes(buf[:length])
 
@@ -182,4 +196,6 @@ def open_standalone() -> ADLXI2C | None:
         return None
 
     log.info("ADLX I2C obtained: 0x%x", i2c.value)
-    return ADLXI2C(lib, system, i2c)
+    obj = ADLXI2C(lib, system, i2c)
+    obj.is_supported(0x6C)  # log whether OEM line + ASRock addr is accessible
+    return obj
