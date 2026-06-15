@@ -89,16 +89,10 @@ class ADL:
         self._ctx = c_void_p()
 
     def open(self) -> bool:
-        # Prefer amdadlx64.dll — same ADL2 API surface but ADLX-backed implementation.
-        # SignalRGB uses amdadlx64.dll; atiadlxx.dll writes may silently no-op on RDNA4.
-        for dll_name in ("amdadlx64", "atiadlxx"):
-            try:
-                self._lib = ctypes.windll.LoadLibrary(dll_name)
-                log.info("ADL: loaded %s.dll", dll_name)
-                break
-            except Exception as e:
-                log.info("ADL: %s.dll not available: %s", dll_name, e)
-        if self._lib is None:
+        try:
+            self._lib = ctypes.windll.atiadlxx
+        except Exception as e:
+            log.info("atiadlxx.dll not available: %s", e)
             return False
         # ADL2 (context-based) — thread-safe, no global state.
         rc = self._lib.ADL2_Main_Control_Create(_malloc, 1, ctypes.byref(self._ctx))

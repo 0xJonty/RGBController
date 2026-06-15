@@ -60,7 +60,8 @@ class ASRockGPUDevice(BaseDevice):
         # SignalRGB calls getChannelLedCounts (0x02) then getEnabledChannels (0x01).
         # These appear to switch the controller from onboard spectrum to I2C-controlled mode.
         for subcmd in (0x02, 0x01):
-            self._adl.write(self._idx, I2C_ADDR_8BIT, bytes([0x14, 0x00, subcmd]))
+            inner = bytes([0x14, 0x00, subcmd])
+            self._adl.write(self._idx, I2C_ADDR_8BIT, bytes([len(inner)]) + inner)
             resp = self._adl.read(self._idx, I2C_ADDR_8BIT, 12)
             log.info("GPU init 0x14/0x%02X resp: %s", subcmd, resp.hex() if resp else "None")
 
@@ -70,20 +71,23 @@ class ASRockGPUDevice(BaseDevice):
             channel = CHANNELS.get(zkey)
             if channel is None:
                 continue
-            # Packet layout per SignalRGB ASRock GPU.js SetChannelColor / WriteBlock:
-            #   [cmd, 0x00, channel, mode, R, G, B, brightness=0x80, 0xFF, direction, speed]
-            # The 0x00 at [1] and 0xFF at [8] are required — device ignores writes without them.
-            payload = bytes([
+            # SignalRGB calls bus.WriteBlock(register=0, maxLen=12, packet) where:
+            #   packet = [cmd=0x10, 0x00, channel, mode, R, G, B, 0x80, 0xFF, direction, speed]
+            # ADLX's WriteBlock does an SMBus block write: [register, count, data...].
+            # ADL's WriteAndReadI2C with iOffset=0 maps to: [iOffset, data...] — NO count byte.
+            # Hypothesis: prepend len(packet) as a count byte to match ADLX SMBus block write.
+            inner = bytes([
                 CMD_COLOR,   # 0x10
-                0x00,        # reserved (SignalRGB always 0 here)
+                0x00,        # packet[1] reserved
                 channel,
                 MODE_DIRECT, # 0x01
                 color.r, color.g, color.b,
-                0x80,        # brightness = 128 (SignalRGB default)
-                0xFF,        # required constant
+                0x80,        # brightness = 128
+                0xFF,        # constant
                 0x00,        # direction
                 spd,
             ])
+            payload = bytes([len(inner)]) + inner  # SMBus block write: count byte prepended
             ok = False
             for _ in range(2):  # ADL bad-write retry, then give up on this zone
                 if self._adl.write(self._idx, I2C_ADDR_8BIT, payload):
