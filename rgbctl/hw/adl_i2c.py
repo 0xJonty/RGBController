@@ -87,6 +87,7 @@ class ADL:
     def __init__(self):
         self._lib = None
         self._ctx = c_void_p()
+        self._primary = 0
 
     def open(self) -> bool:
         try:
@@ -99,6 +100,16 @@ class ADL:
         if rc != ADL_OK:
             log.warning("ADL2_Main_Control_Create failed: %d", rc)
             return False
+        # Cache the primary display adapter index — ADL2_Display_WriteAndReadI2C
+        # must target the primary display adapter, not the enumeration adapter index.
+        # (matches OpenRGB i2c_smbus_amdadl::i2c_xfer behaviour)
+        primary = c_int(-1)
+        if self._lib.ADL2_Adapter_Primary_Get(self._ctx, ctypes.byref(primary)) == ADL_OK:
+            self._primary = primary.value
+            log.info("ADL primary display adapter: %d", self._primary)
+        else:
+            log.warning("ADL2_Adapter_Primary_Get failed; falling back to adapter 0")
+            self._primary = 0
         return True
 
     def close(self) -> None:
@@ -132,8 +143,12 @@ class ADL:
             out.append(ADLAdapter(a.iAdapterIndex, subvendor))
         return out
 
-    def write(self, adapter_index: int, addr8: int, data: bytes) -> bool:
-        """I2C write `data` to 8-bit address `addr8` on the OEM line."""
+    def write(self, addr8: int, data: bytes) -> bool:
+        """Raw I2C write to 8-bit addr8 on the OEM line via primary display adapter.
+
+        Matches OpenRGB i2c_smbus_amdadl::i2c_xfer: no command prefix, no count byte,
+        target = primary display adapter (ADL2_Adapter_Primary_Get), not enum index.
+        """
         buf = ctypes.create_string_buffer(bytes(data), max(1, len(data)))
         req = ADLI2C(
             iSize=ctypes.sizeof(ADLI2C),
@@ -141,15 +156,17 @@ class ADL:
             iAddress=addr8,
             iOffset=0,
             iAction=ADL_DL_I2C_ACTIONWRITE,
-            iSpeed=100,  # kHz
+            iSpeed=100,
             iDataSize=len(data),
             pcData=ctypes.cast(buf, c_char_p),
         )
-        rc = self._lib.ADL2_Display_WriteAndReadI2C(self._ctx, adapter_index, ctypes.byref(req))
+        rc = self._lib.ADL2_Display_WriteAndReadI2C(self._ctx, self._primary, ctypes.byref(req))
+        if rc != ADL_OK:
+            log.warning("ADL write(addr=0x%02x len=%d) rc=%d", addr8, len(data), rc)
         return rc == ADL_OK
 
-    def read(self, adapter_index: int, addr8: int, length: int) -> bytes | None:
-        """I2C read `length` bytes from 8-bit address `addr8` on the OEM line."""
+    def read(self, addr8: int, length: int) -> bytes | None:
+        """Raw I2C read from 8-bit addr8 on the OEM line via primary display adapter."""
         buf = ctypes.create_string_buffer(length)
         req = ADLI2C(
             iSize=ctypes.sizeof(ADLI2C),
@@ -157,42 +174,19 @@ class ADL:
             iAddress=addr8,
             iOffset=0,
             iAction=ADL_DL_I2C_ACTIONREAD,
-            iSpeed=100,  # kHz
+            iSpeed=100,
             iDataSize=length,
             pcData=ctypes.cast(buf, c_char_p),
         )
-        rc = self._lib.ADL2_Display_WriteAndReadI2C(self._ctx, adapter_index, ctypes.byref(req))
+        rc = self._lib.ADL2_Display_WriteAndReadI2C(self._ctx, self._primary, ctypes.byref(req))
         if rc != ADL_OK:
+            log.warning("ADL read(addr=0x%02x len=%d) rc=%d", addr8, length, rc)
             return None
         return bytes(buf[:length])
 
-    def probe(self, adapter_index: int, addr8: int) -> bool:
-        """Read 1 byte to test device presence (more reliable than zero-length write)."""
-        return self.read(adapter_index, addr8, 1) is not None
-
-    def scan(self, adapter_index: int) -> dict:
-        """Scan all OEM I2C lines and addresses; return {(line, addr8): bytes} for non-zero reads."""
-        found = {}
-        for line in (ADL_DL_I2C_LINE_OEM, ADL_DL_I2C_LINE_OEM2, ADL_DL_I2C_LINE_OEM3):
-            for addr7 in range(0x08, 0x78):  # valid 7-bit I2C address range
-                addr8 = addr7 << 1
-                buf = ctypes.create_string_buffer(4)
-                req = ADLI2C(
-                    iSize=ctypes.sizeof(ADLI2C),
-                    iLine=line,
-                    iAddress=addr8,
-                    iOffset=0,
-                    iAction=ADL_DL_I2C_ACTIONREAD,
-                    iSpeed=100,
-                    iDataSize=4,
-                    pcData=ctypes.cast(buf, c_char_p),
-                )
-                rc = self._lib.ADL2_Display_WriteAndReadI2C(self._ctx, adapter_index, ctypes.byref(req))
-                if rc == ADL_OK:
-                    data = bytes(buf[:4])
-                    if any(b != 0 for b in data):
-                        found[(line, addr8)] = data
-        return found
+    def probe(self, addr8: int) -> bool:
+        """Read 1 byte to test device presence."""
+        return self.read(addr8, 1) is not None
 
 
 def _parse_subvendor(pnp: bytes) -> int:
