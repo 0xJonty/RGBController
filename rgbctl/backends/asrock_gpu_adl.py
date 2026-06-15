@@ -53,6 +53,16 @@ class ASRockGPUDevice(BaseDevice):
         super().__init__("asrock-gpu", "ASRock RX 9070 XT (GPU I2C)", "GPU I2C", zones)
         self._adl = adl
         self._idx = adapter_index
+        self._initialize()
+
+    def _initialize(self) -> None:
+        """Mirror SignalRGB Initialize(): send 0x14 queries to exit autonomous firmware mode."""
+        # SignalRGB calls getChannelLedCounts (0x02) then getEnabledChannels (0x01).
+        # These appear to switch the controller from onboard spectrum to I2C-controlled mode.
+        for subcmd in (0x02, 0x01):
+            self._adl.write(self._idx, I2C_ADDR_8BIT, bytes([0x14, 0x00, subcmd]))
+            resp = self._adl.read(self._idx, I2C_ADDR_8BIT, 12)
+            log.info("GPU init 0x14/0x%02X resp: %s", subcmd, resp.hex() if resp else "None")
 
     def _write(self, zone_colors: dict[str, RGB], mode: str, speed: int) -> None:
         spd = _speed_byte(speed)
