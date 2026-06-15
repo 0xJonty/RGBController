@@ -83,6 +83,9 @@ class Engine:
             mode, speed = self.mode, self.speed
             base = {d: dict(z) for d, z in self.base.items()}
             enabled = {d: dict(z) for d, z in self.enabled.items()}
+        import logging as _log
+        _log.getLogger("rgbctl.engine").info("apply_once: mode=%s speed=%d devices=%d",
+                                              mode, speed, len(self.devices))
         for dev in self.devices:
             colors = {
                 zk: (base[dev.id][zk] if enabled[dev.id][zk] else RGB(0, 0, 0))
@@ -90,8 +93,8 @@ class Engine:
             }
             try:
                 dev.apply(colors, mode if mode != "static" else "static", speed)
-            except Exception:
-                pass  # never let one device break the others
+            except Exception as e:
+                _log.getLogger("rgbctl.engine").warning("apply failed for %s: %s", dev.name, e)
 
     def start(self) -> None:
         """Apply current state; spin the loop only if the mode is animated."""

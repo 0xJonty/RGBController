@@ -92,9 +92,11 @@ class PolychromeUSBDevice(BaseDevice):
             buf[0x07] = color.b
             buf[0x08] = spd
             try:
-                self._dev.write(bytes(buf))
-                self._dev.read(READ_LEN, timeout_ms=50)
-                log.debug("zone %s -> mode=0x%02X rgb=(%d,%d,%d)", zkey, hw_mode, color.r, color.g, color.b)
+                n = self._dev.write(bytes(buf))
+                resp = self._dev.read(READ_LEN, timeout_ms=50)
+                log.info("zone %s -> mode=0x%02X rgb=(%d,%d,%d) written=%s resp[0:4]=%s",
+                         zkey, hw_mode, color.r, color.g, color.b, n,
+                         list(resp[:4]) if resp else None)
             except Exception as e:
                 log.warning("zone %s write failed: %s", zkey, e)
 
@@ -124,9 +126,16 @@ class PolychromeUSBBackend:
         if not all_ifaces:
             return []
 
-        preferred = next((i for i in all_ifaces if i.get("usage_page") == 0xFF00), None)
+        for i in all_ifaces:
+            log.info("  HID iface: PID=0x%04X usage_page=0x%04X usage=0x%04X iface#=%s path=%s",
+                     i.get("product_id", 0), i.get("usage_page", 0), i.get("usage", 0),
+                     i.get("interface_number", "?"), i.get("path", b"")[:60])
+
+        # Prefer vendor-specific usage_page (0xFF00); some boards use 0xFFA0 or 0xFF01.
+        preferred = next((i for i in all_ifaces
+                          if i.get("usage_page", 0) & 0xFF00 == 0xFF00), None)
         chosen = preferred or all_ifaces[0]
-        log.info("Polychrome USB: PID=0x%04X usage_page=0x%04X iface=%s",
+        log.info("Polychrome USB: chose PID=0x%04X usage_page=0x%04X iface=%s",
                  chosen.get("product_id", 0), chosen.get("usage_page", 0),
                  chosen.get("interface_number", "?"))
         path = chosen["path"]
