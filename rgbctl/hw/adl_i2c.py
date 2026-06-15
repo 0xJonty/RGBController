@@ -25,7 +25,9 @@ log = logging.getLogger("rgbctl.adl")
 ADL_MAX_PATH = 256
 ADL_DL_I2C_ACTIONREAD = 0x01
 ADL_DL_I2C_ACTIONWRITE = 0x02
-ADL_DL_I2C_LINE_OEM = 0x00000001  # OEM I2C line — RGB controllers live here
+ADL_DL_I2C_LINE_OEM  = 0x00000001  # OEM I2C line — RGB controllers live here
+ADL_DL_I2C_LINE_OEM2 = 0x00000002
+ADL_DL_I2C_LINE_OEM3 = 0x00000003
 
 ADL_OK = 0
 
@@ -167,6 +169,30 @@ class ADL:
     def probe(self, adapter_index: int, addr8: int) -> bool:
         """Read 1 byte to test device presence (more reliable than zero-length write)."""
         return self.read(adapter_index, addr8, 1) is not None
+
+    def scan(self, adapter_index: int) -> dict:
+        """Scan all OEM I2C lines and addresses; return {(line, addr8): bytes} for non-zero reads."""
+        found = {}
+        for line in (ADL_DL_I2C_LINE_OEM, ADL_DL_I2C_LINE_OEM2, ADL_DL_I2C_LINE_OEM3):
+            for addr7 in range(0x08, 0x78):  # valid 7-bit I2C address range
+                addr8 = addr7 << 1
+                buf = ctypes.create_string_buffer(4)
+                req = ADLI2C(
+                    iSize=ctypes.sizeof(ADLI2C),
+                    iLine=line,
+                    iAddress=addr8,
+                    iOffset=0,
+                    iAction=ADL_DL_I2C_ACTIONREAD,
+                    iSpeed=100,
+                    iDataSize=4,
+                    pcData=ctypes.cast(buf, c_char_p),
+                )
+                rc = self._lib.ADL2_Display_WriteAndReadI2C(self._ctx, adapter_index, ctypes.byref(req))
+                if rc == ADL_OK:
+                    data = bytes(buf[:4])
+                    if any(b != 0 for b in data):
+                        found[(line, addr8)] = data
+        return found
 
 
 def _parse_subvendor(pnp: bytes) -> int:

@@ -104,6 +104,15 @@ class ASRockGPUBackend:
                 continue
             log.info("ASRock GPU RGB controller found on adapter %d, id_bytes=%s",
                      ad.index, probe_data.hex())
+            # Scan all I2C lines/addresses for non-zero responses — helps find real RGB controller
+            log.info("ASRock GPU I2C scan starting on adapter %d ...", ad.index)
+            hits = adl.scan(ad.index)
+            if hits:
+                for (line, addr8), data in sorted(hits.items()):
+                    log.info("  I2C hit: line=0x%02X addr8=0x%02X (7bit=0x%02X) data=%s",
+                             line, addr8, addr8 >> 1, data.hex())
+            else:
+                log.info("  I2C scan: no non-zero responses on OEM lines 1-3")
             devices.append(ASRockGPUDevice(adl, ad.index))
             break  # single GPU
         if not devices:
