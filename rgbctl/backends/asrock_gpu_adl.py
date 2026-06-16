@@ -94,7 +94,7 @@ class ASRockGPUDevice(BaseDevice):
             first = False
             # Exact SignalRGB SetChannelColor packet:
             #   WriteBlock(0x10, channelIdx, [1, R, G, B, 128, 255, 0, 26])
-            # → [0x10, 0x00, channel, 1, R, G, B, 128, 255, 0, 26]
+            # → bus.WriteBlock(0, 12, packet) with iDataSize=12; 12th byte = 0x00.
             pkt = bytes([
                 CMD_COLOR,    # 0x10
                 0x00,
@@ -105,6 +105,7 @@ class ASRockGPUDevice(BaseDevice):
                 255,          # constant
                 0,            # direction
                 SPEED_DIRECT, # 26 — SignalRGB hardcoded value
+                0x00,         # 12th byte — SignalRGB iDataSize=12 pads here
             ])
             ok = self._adl.write(I2C_ADDR_8BIT, pkt)
             log.info("GPU zone %s ch=%d rgb=(%d,%d,%d) %s",

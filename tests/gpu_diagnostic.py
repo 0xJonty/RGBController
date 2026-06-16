@@ -89,6 +89,13 @@ def _parse_subvendor(pnp: bytes) -> int:
 
 
 def main():
+    print("=" * 60)
+    print("IMPORTANT: Close SignalRGB (VortxEngine) before running.")
+    print("If it runs in background its render loop overwrites writes.")
+    print("Task Manager -> end VortxEngine.exe if it is running.")
+    print("=" * 60)
+    input("Press Enter when SignalRGB is closed...")
+
     try:
         lib = ctypes.windll.atiadlxx
     except Exception as e:
@@ -147,7 +154,7 @@ def main():
         time.sleep(0.05)
 
     for ch in range(11):
-        pkt = bytes([0x10, 0x00, ch, 1, 255, 0, 0, 128, 255, 0, 26])
+        pkt = bytes([0x10, 0x00, ch, 1, 255, 0, 0, 128, 255, 0, 26, 0])  # 12 bytes (iDataSize=12)
         rc_w = _adl_write(lib, ctx, primary_idx, ADL_DL_I2C_LINE_OEM, I2C_ADDR_8BIT, pkt)
         name = CHANNEL_NAMES[ch] if ch < len(CHANNEL_NAMES) else "?"
         print(f"  ch={ch:2d} ({name:10s}): write_rc={rc_w}   <- watch LEDs now")
@@ -161,10 +168,25 @@ def main():
         time.sleep(0.05)
 
     for ch, name, r, g, b in [(3, "ARGB", 255, 0, 0), (6, "Top", 0, 255, 0), (7, "Fan", 0, 0, 255)]:
-        pkt = bytes([0x10, 0x00, ch, 1, r, g, b, 128, 255, 0, 26])
+        pkt = bytes([0x10, 0x00, ch, 1, r, g, b, 128, 255, 0, 26, 0])  # 12 bytes
         rc_w = _adl_write(lib, ctx, primary_idx, ADL_DL_I2C_LINE_OEM, I2C_ADDR_8BIT, pkt)
         print(f"  ch={ch} ({name}): rgb=({r},{g},{b}) rc={rc_w}")
         time.sleep(0.020)
+
+    # Hold colors for 5s by re-sending every 100ms — rules out controller timeout
+    print("\nHolding ch3=RED ch6=GREEN ch7=BLUE for 5s (100ms refresh loop)...")
+    hold_pkts = [
+        (3, bytes([0x10, 0x00, 3, 1, 255, 0, 0, 128, 255, 0, 26, 0])),
+        (6, bytes([0x10, 0x00, 6, 1, 0, 255, 0, 128, 255, 0, 26, 0])),
+        (7, bytes([0x10, 0x00, 7, 1, 0, 0, 255, 128, 255, 0, 26, 0])),
+    ]
+    deadline = time.time() + 5.0
+    while time.time() < deadline:
+        for ch, pkt in hold_pkts:
+            _adl_write(lib, ctx, primary_idx, ADL_DL_I2C_LINE_OEM, I2C_ADDR_8BIT, pkt)
+            time.sleep(0.020)
+        time.sleep(0.020)
+    print("Hold complete — did LEDs show R/G/B on separate zones?")
 
     print("\nDiagnostic complete.")
     lib.ADL2_Main_Control_Destroy(ctx)
