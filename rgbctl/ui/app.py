@@ -1,36 +1,37 @@
 """Main window — modern dark-mode UI built with CustomTkinter.
 
 Layout:
-  +────────────────────+──────────────────────────────────────+
-  │ rgbctl             │  Device Name           [USB]         │
-  │ RGB Controller     │  ─────────────────────────────────── │
-  │ ─────────────────  │  [Select All]  [Pick Color]          │
-  │ DEVICES            │                                       │
-  │  ● Mobo            │  ┌──────────┐ ┌──────────┐           │
-  │    RAM             │  │ Zone A   │ │ Zone B   │           │
-  │    GPU             │  │ ████████ │ │ ████████ │           │
-  │ ─────────────────  │  │ ☑ Enabled│ │ ☑ Enabled│           │
-  │ PRESETS            │  │ ☑ Selected│ │ ☑ Selected│         │
-  │  [preset v]        │  └──────────┘ └──────────┘           │
-  │  [Save]  [Load]    │                                       │
-  │ ─────────────────  │                                       │
-  │ MODE               │                                       │
-  │  [static v]        │                                       │
-  │ SPEED              │                                       │
-  │  [──────●──]       │                                       │
-  +────────────────────+──────────────────────────────────────+
+  +────────────────────+─────────────────────────────────────────────────+
+  │ rgbctl             │  Device Name               [bus]                │
+  │ RGB Controller     │  ──────────────────────────────────────────────  │
+  │ ─────────────────  │  [Wheel][Bar]  Preview      ← inline picker     │
+  │ DEVICES            │              #FF8000                            │
+  │  ● Mobo            │                                                 │
+  │    RAM             │  [Select All]                                   │
+  │    GPU             │  ──────────────────────────────────────────────  │
+  │ ─────────────────  │  ┌──────────┐ ┌──────────┐ ┌──────────┐        │
+  │ PRESETS            │  │ Zone A   │ │ Zone B   │ │ Zone C   │        │
+  │  [preset v]        │  │ ████████ │ │ ████████ │ │ ████████ │        │
+  │  [Save]  [Load]    │  │ ☑ Enabled│ │ ☑ Enabled│ │ ☑ Enabled│        │
+  │ ─────────────────  │  │ ☑ Selected│ │ ☑ Selected│ │ ☑ Sel   │        │
+  │ MODE               │  └──────────┘ └──────────┘ └──────────┘        │
+  │  [static v]        │                                                 │
+  │ SPEED              │                                                 │
+  │  [──────●──]       │                                                 │
+  +────────────────────+─────────────────────────────────────────────────+
 """
 
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import colorchooser, simpledialog
+from tkinter import simpledialog
 
 import customtkinter as ctk
 
 from ..core import presets as presets_mod
 from ..core.color import MODES, RGB
 from ..core.engine import Engine
+from .color_picker import InlineColorPicker
 
 # ── Theme ────────────────────────────────────────────────────────────────────
 
@@ -68,11 +69,12 @@ class App:
         self._zone_widgets: dict[tuple[str, str], dict] = {}
         self._dev_buttons: list[ctk.CTkButton] = []
         self._active_device = None
+        self._color_picker: InlineColorPicker | None = None
 
         self.root = ctk.CTk()
         self.root.title("rgbctl")
-        self.root.geometry("960x580")
-        self.root.minsize(780, 480)
+        self.root.geometry("1000x620")
+        self.root.minsize(820, 520)
         self.root.configure(fg_color=_BG)
         self.root.protocol("WM_DELETE_WINDOW", self._on_window_close)
 
@@ -113,7 +115,7 @@ class App:
         dev_frame = ctk.CTkScrollableFrame(
             sb, fg_color="transparent",
             scrollbar_button_color=_RAISED,
-            height=130,
+            height=140,
         )
         dev_frame.pack(fill=tk.X, padx=8)
 
@@ -158,16 +160,16 @@ class App:
         )
         self.preset_combo.pack(fill=tk.X, padx=12, pady=(0, 8))
 
-        preset_btns = ctk.CTkFrame(sb, fg_color="transparent")
-        preset_btns.pack(fill=tk.X, padx=12)
+        pbtn = ctk.CTkFrame(sb, fg_color="transparent")
+        pbtn.pack(fill=tk.X, padx=12)
         ctk.CTkButton(
-            preset_btns, text="Save", width=88,
+            pbtn, text="Save", width=88,
             fg_color=_RAISED, hover_color=_BORDER, text_color=_TEXT,
             font=ctk.CTkFont(size=12), corner_radius=8,
             command=self._save_preset,
         ).pack(side=tk.LEFT, padx=(0, 4))
         ctk.CTkButton(
-            preset_btns, text="Load", width=88,
+            pbtn, text="Load", width=88,
             fg_color=_ACCENT, hover_color=_ACCH, text_color="#FFFFFF",
             font=ctk.CTkFont(size=12), corner_radius=8,
             command=self._load_preset,
@@ -230,10 +232,20 @@ class App:
         for w in self.main.winfo_children():
             w.destroy()
         self._zone_widgets.clear()
+        self._color_picker = None
 
-        # Header
-        hdr = ctk.CTkFrame(self.main, fg_color="transparent")
-        hdr.pack(fill=tk.X, padx=24, pady=(22, 0))
+        # Wrap everything in a scrollable main area
+        scroll = ctk.CTkScrollableFrame(
+            self.main,
+            fg_color="transparent",
+            scrollbar_button_color=_RAISED,
+            scrollbar_button_hover_color=_BORDER,
+        )
+        scroll.pack(fill=tk.BOTH, expand=True)
+
+        # ── Device header ────────────────────────────────────────────────
+        hdr = ctk.CTkFrame(scroll, fg_color="transparent")
+        hdr.pack(fill=tk.X, padx=24, pady=(20, 0))
 
         ctk.CTkLabel(
             hdr, text=device.name,
@@ -242,49 +254,59 @@ class App:
         ).pack(side=tk.LEFT)
 
         badge = ctk.CTkFrame(hdr, fg_color=_RAISED, corner_radius=6)
-        badge.pack(side=tk.LEFT, padx=10, pady=4)
+        badge.pack(side=tk.LEFT, padx=10)
         ctk.CTkLabel(
             badge, text=device.bus,
             font=ctk.CTkFont(size=11),
             text_color=_DIM,
         ).pack(padx=10, pady=3)
 
-        # Action bar
-        actions = ctk.CTkFrame(self.main, fg_color="transparent")
-        actions.pack(fill=tk.X, padx=24, pady=(10, 0))
+        # ── Divider ──────────────────────────────────────────────────────
+        ctk.CTkFrame(scroll, height=1, fg_color=_BORDER).pack(
+            fill=tk.X, padx=24, pady=(12, 0))
 
-        ctk.CTkButton(
-            actions, text="Select All", width=110,
-            fg_color=_RAISED, hover_color=_BORDER, text_color=_TEXT,
-            font=ctk.CTkFont(size=13), corner_radius=8,
-            command=lambda: self._select_all(device),
-        ).pack(side=tk.LEFT, padx=(0, 8))
+        # ── Inline color picker ───────────────────────────────────────────
+        initial = (self.engine.base[device.id][device.zones[0].key]
+                   if device.zones else None)
 
-        ctk.CTkButton(
-            actions, text="Pick Color", width=120,
-            fg_color=_ACCENT, hover_color=_ACCH, text_color="#FFFFFF",
-            font=ctk.CTkFont(size=13, weight="bold"), corner_radius=8,
-            command=lambda: self._pick_color(device),
-        ).pack(side=tk.LEFT)
-
-        # Divider
-        ctk.CTkFrame(self.main, height=1, fg_color=_BORDER).pack(
-            fill=tk.X, padx=24, pady=14)
-
-        # Scrollable zone grid
-        zones_scroll = ctk.CTkScrollableFrame(
-            self.main,
-            fg_color="transparent",
-            scrollbar_button_color=_RAISED,
-            scrollbar_button_hover_color=_BORDER,
+        picker = InlineColorPicker(
+            scroll,
+            on_change=lambda c: self._apply_color(device, c),
+            initial_color=initial,
         )
-        zones_scroll.pack(fill=tk.BOTH, expand=True, padx=16, pady=(0, 16))
+        picker.pack(anchor=tk.W, padx=24, pady=(16, 0))
+        self._color_picker = picker
+
+        # ── Zone controls row ─────────────────────────────────────────────
+        zone_hdr = ctk.CTkFrame(scroll, fg_color="transparent")
+        zone_hdr.pack(fill=tk.X, padx=24, pady=(16, 0))
+
+        ctk.CTkLabel(
+            zone_hdr, text="ZONES",
+            font=ctk.CTkFont(size=10, weight="bold"),
+            text_color=_DIM,
+        ).pack(side=tk.LEFT, anchor=tk.W)
+
+        ctk.CTkButton(
+            zone_hdr, text="Select All", width=100,
+            fg_color=_RAISED, hover_color=_BORDER, text_color=_TEXT,
+            font=ctk.CTkFont(size=12), corner_radius=8,
+            command=lambda: self._select_all(device),
+        ).pack(side=tk.RIGHT)
+
+        # ── Divider ──────────────────────────────────────────────────────
+        ctk.CTkFrame(scroll, height=1, fg_color=_BORDER).pack(
+            fill=tk.X, padx=24, pady=(8, 0))
+
+        # ── Zone card grid ────────────────────────────────────────────────
+        grid = ctk.CTkFrame(scroll, fg_color="transparent")
+        grid.pack(fill=tk.X, padx=16, pady=(8, 20))
 
         for col in range(3):
-            zones_scroll.columnconfigure(col, weight=1)
+            grid.columnconfigure(col, weight=1)
 
         for i, z in enumerate(device.zones):
-            card = self._zone_card(zones_scroll, device, z)
+            card = self._zone_card(grid, device, z)
             card.grid(row=i // 3, column=i % 3, padx=8, pady=8, sticky="nsew")
 
     def _zone_card(self, parent, device, zone) -> ctk.CTkFrame:
@@ -302,9 +324,9 @@ class App:
             text_color=_TEXT,
         ).pack(anchor=tk.W, padx=14, pady=(12, 8))
 
-        base = self.engine.base[device.id][zone.key]
-        swatch = ctk.CTkFrame(card, width=80, height=30,
-                              corner_radius=6, fg_color=base.to_hex())
+        base   = self.engine.base[device.id][zone.key]
+        swatch = ctk.CTkFrame(card, width=80, height=28,
+                               corner_radius=6, fg_color=base.to_hex())
         swatch.pack(padx=14, pady=(0, 10), anchor=tk.W)
         swatch.pack_propagate(False)
 
@@ -339,22 +361,19 @@ class App:
 
     # ── Actions ───────────────────────────────────────────────────────────────
 
-    def _select_all(self, device) -> None:
-        for z in device.zones:
-            w = self._zone_widgets.get((device.id, z.key))
-            if w:
-                w["selected"].set(True)
-
-    def _pick_color(self, device) -> None:
-        rgb, _hexv = colorchooser.askcolor(parent=self.root)
-        if rgb is None:
-            return
-        color = RGB(round(rgb[0]), round(rgb[1]), round(rgb[2]))
+    def _apply_color(self, device, color: RGB) -> None:
+        """Called by the inline picker on every colour change."""
         for z in device.zones:
             w = self._zone_widgets.get((device.id, z.key))
             if w and w["selected"].get():
                 w["swatch"].configure(fg_color=color.to_hex())
                 self.engine.set_zone_color(device.id, z.key, color)
+
+    def _select_all(self, device) -> None:
+        for z in device.zones:
+            w = self._zone_widgets.get((device.id, z.key))
+            if w:
+                w["selected"].set(True)
 
     def _on_mode(self) -> None:
         self.engine.set_mode(self.mode_var.get(), int(self.speed_var.get()))
