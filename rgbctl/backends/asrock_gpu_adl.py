@@ -28,6 +28,7 @@ Address: 7-bit 0x36 -> 8-bit 0x6C.
 from __future__ import annotations
 
 import logging
+import time
 
 from ..core.color import RGB
 from ..core.device import BaseDevice, Zone
@@ -40,6 +41,8 @@ I2C_ADDR_8BIT = 0x6C  # 7-bit 0x36 << 1
 
 CMD_COLOR = 0x10
 MODE_DIRECT = 0x01
+# SignalRGB hardcodes speed=26 (0x1A) for direct/static mode.
+SPEED_DIRECT = 26
 
 CHANNELS = {
     "argb": 3,   # ARGB Header
@@ -47,6 +50,9 @@ CHANNELS = {
     "fan": 7,    # Fan
 }
 CHANNEL_NAMES = {"argb": "ARGB Header", "top": "Top Side", "fan": "Fan"}
+
+# Delay between zone writes — mirrors SignalRGB Render() device.pause(20).
+_INTER_ZONE_DELAY = 0.020
 
 
 def _speed_byte(speed: int) -> int:
@@ -63,36 +69,46 @@ class ASRockGPUDevice(BaseDevice):
     # ------------------------------------------------------------------ protocol
 
     def _initialize(self) -> None:
-        """Mirror SignalRGB Initialize(): 0x14 queries switch GPU to I2C-controlled mode."""
+        """Mirror SignalRGB Initialize(): 0x14 queries discover active channels."""
         for subcmd in (0x02, 0x01):
             pkt = bytes([0x14, 0x00, subcmd])
             self._adl.write(I2C_ADDR_8BIT, pkt)
             resp = self._adl.read(I2C_ADDR_8BIT, 12)
-            log.info("GPU init 0x14/0x%02X resp: %s", subcmd, resp.hex() if resp else "None")
+            if resp:
+                channel_bits = resp[4] | (resp[5] << 8)
+                log.info(
+                    "GPU init 0x14/0x%02X resp: %s  channel_bits=0x%04X",
+                    subcmd, resp.hex(), channel_bits,
+                )
+            else:
+                log.warning("GPU init 0x14/0x%02X resp: None", subcmd)
 
     def _write(self, zone_colors: dict[str, RGB], mode: str, speed: int) -> None:
-        spd = _speed_byte(speed)
+        first = True
         for zkey, color in zone_colors.items():
             channel = CHANNELS.get(zkey)
             if channel is None:
                 continue
-            # Mirrors SignalRGB WriteBlock(register=0, maxLen=12, packet):
-            #   packet = [CMD_COLOR, 0x00, channel, mode, R, G, B, 128, 255, direction, speed]
-            # ADL raw I2C write — no command byte, no count byte.
+            if not first:
+                time.sleep(_INTER_ZONE_DELAY)
+            first = False
+            # Exact SignalRGB SetChannelColor packet:
+            #   WriteBlock(0x10, channelIdx, [1, R, G, B, 128, 255, 0, 26])
+            # → [0x10, 0x00, channel, 1, R, G, B, 128, 255, 0, 26]
             pkt = bytes([
-                CMD_COLOR,   # 0x10
+                CMD_COLOR,    # 0x10
                 0x00,
                 channel,
-                MODE_DIRECT, # 0x01
+                MODE_DIRECT,  # 1
                 color.r, color.g, color.b,
-                0x80,        # brightness 128
-                0xFF,        # constant
-                0x00,        # direction
-                spd,
+                128,          # brightness
+                255,          # constant
+                0,            # direction
+                SPEED_DIRECT, # 26 — SignalRGB hardcoded value
             ])
             ok = self._adl.write(I2C_ADDR_8BIT, pkt)
-            log.info("GPU zone %s rgb=(%d,%d,%d) %s",
-                     zkey, color.r, color.g, color.b, "ok" if ok else "FAILED")
+            log.info("GPU zone %s ch=%d rgb=(%d,%d,%d) %s",
+                     zkey, channel, color.r, color.g, color.b, "ok" if ok else "FAILED")
 
     def close(self) -> None:
         pass
