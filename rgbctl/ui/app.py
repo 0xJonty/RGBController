@@ -154,6 +154,7 @@ class App:
         p = presets_mod.load(name)
         if p:
             self.engine.apply_preset(p)
+            presets_mod.save_last_preset(name)
             sel = self.dev_list.curselection()
             if sel:
                 self._render_device(self.engine.devices[sel[0]])

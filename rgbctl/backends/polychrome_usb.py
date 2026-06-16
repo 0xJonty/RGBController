@@ -74,13 +74,15 @@ def _speed_byte(speed: int) -> int:
 
 
 class PolychromeUSBDevice(BaseDevice):
-    def __init__(self, hid_dev, zone_ids: dict[str, int], led_counts: dict[str, int]):
+    def __init__(self, hid_dev, zone_ids: dict[str, int], led_counts: dict[str, int],
+                 rgswap: int = 0):
         zones = [Zone(f"z{zid}", ZONES.get(zid, f"Zone {zid}"),
                       led_count=led_counts.get(f"z{zid}", 1))
                  for zid in zone_ids.values()]
         super().__init__("polychrome-usb", "ASRock Polychrome", "USB", zones)
         self._dev = hid_dev
         self._zone_id = zone_ids
+        self._rgswap = rgswap  # per-zone bitmask: bit N set → hardware swaps R↔G for zone N
 
     def _write(self, zone_colors: dict[str, RGB], mode: str, speed: int) -> None:
         hw_mode = MODE_MAP.get(mode, 0x01)
@@ -93,9 +95,11 @@ class PolychromeUSBDevice(BaseDevice):
             buf[0x01] = SET_ZONE
             buf[0x03] = zid
             buf[0x04] = hw_mode
-            # RGSwap disabled after init -> send g, r, b
-            buf[0x05] = color.g
-            buf[0x06] = color.r
+            # If hardware RGSwap enabled for this zone, it internally swaps R↔G,
+            # so we pre-swap to compensate. If disabled, send R,G,B as-is.
+            swap = bool((self._rgswap >> zid) & 1)
+            buf[0x05] = color.g if swap else color.r
+            buf[0x06] = color.r if swap else color.g
             buf[0x07] = color.b
             buf[0x08] = spd
             buf[0x09] = 0xFF  # brightness — 0x00 renders black regardless of color
@@ -156,12 +160,13 @@ class PolychromeUSBBackend:
             log.warning("failed opening Polychrome USB: %s", e)
             return []
 
-        zone_ids, led_counts = self._probe_zones(dev)
+        zone_ids, led_counts, rgswap = self._probe_zones(dev)
         if not zone_ids:
             # config read failed — fall back to common ARGB + RGB zones
             zone_ids = {"z0": 0x00, "z2": 0x02, "z3": 0x03}
             led_counts = {}
-        return [PolychromeUSBDevice(dev, zone_ids, led_counts)]
+            rgswap = 0
+        return [PolychromeUSBDevice(dev, zone_ids, led_counts, rgswap)]
 
     def _read_header(self, dev, cfg: int) -> list[int]:
         """Send READ_HEADER request and return response bytes."""
@@ -181,13 +186,13 @@ class PolychromeUSBBackend:
         dev.write(bytes(req))
         dev.read(READ_LEN, timeout_ms=50)
 
-    def _probe_zones(self, dev) -> tuple[dict[str, int], dict[str, int]]:
+    def _probe_zones(self, dev) -> tuple[dict[str, int], dict[str, int], int]:
         """Read all three config tables (led counts, rgswap, availability) and init board."""
         try:
             # Table 1: max LED counts per zone (8 bytes starting at resp[4])
             led_resp = self._read_header(dev, LEDCOUNT_CFG)
             if not led_resp:
-                return {}, {}
+                return {}, {}, 0
             maxleds = led_resp[4:12]
 
             # Table 2: RGSwap bitmask (byte at resp[4])
@@ -206,7 +211,7 @@ class PolychromeUSBBackend:
 
         except Exception as e:
             log.debug("zone probe failed: %s", e)
-            return {}, {}
+            return {}, {}, 0
 
         zone_ids: dict[str, int] = {}
         led_counts: dict[str, int] = {}
@@ -224,4 +229,4 @@ class PolychromeUSBBackend:
             key = f"z{zid}"
             zone_ids[key] = zid
             led_counts[key] = count
-        return zone_ids, led_counts
+        return zone_ids, led_counts, rgswap_byte
