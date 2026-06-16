@@ -44,6 +44,10 @@ RGSWAP_CFG = 0x04
 HEADER1_CFG = 0x01
 ZONE_UNAVAILABLE = 0x1E
 
+# ARGB headers physically unplugged on this rig — hardware can't detect open connectors.
+# AIO is on ARGB Header 2 (0x03); Header 1 (0x02) and Audio/Header 3 (0x07) are empty.
+_DISCONNECTED_ZONES = {0x02, 0x07}
+
 ZONES = {
     0x00: "RGB Header 1",
     0x01: "RGB Header 2",
@@ -74,7 +78,7 @@ class PolychromeUSBDevice(BaseDevice):
         zones = [Zone(f"z{zid}", ZONES.get(zid, f"Zone {zid}"),
                       led_count=led_counts.get(f"z{zid}", 1))
                  for zid in zone_ids.values()]
-        super().__init__("polychrome-usb", "ASRock Polychrome (USB)", "USB", zones)
+        super().__init__("polychrome-usb", "ASRock Polychrome", "USB", zones)
         self._dev = hid_dev
         self._zone_id = zone_ids
 
@@ -211,6 +215,8 @@ class PolychromeUSBBackend:
                 break
             count = maxleds[zid]
             if count == ZONE_UNAVAILABLE or count == 0:
+                continue
+            if zid in _DISCONNECTED_ZONES:
                 continue
             # Also check the header1 availability bitmask
             if not ((avail_byte >> zid) & 1) and avail_byte != 0:

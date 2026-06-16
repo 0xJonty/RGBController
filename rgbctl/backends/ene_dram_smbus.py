@@ -53,7 +53,7 @@ def _swap16(v: int) -> int:
 class ENEDRAMDevice(BaseDevice):
     def __init__(self, bus: PawnIOSMBus, addr: int, num_leds: int):
         slot = addr - 0x70
-        super().__init__(f"ene-dram-{addr:02x}", f"DDR5 RAM DIMM {slot} (0x{addr:02X})",
+        super().__init__(f"ene-dram-{addr:02x}", f"ADATA XPG DDR5 DIMM {slot + 1}",
                          "SMBus", [Zone("leds", "RGB", led_count=max(1, num_leds))])
         self._bus = bus
         self._addr = addr

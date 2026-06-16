@@ -26,10 +26,10 @@ class MockBackend:
         if os.environ.get("RGBCTL_MOCK") != "1":
             return []
         return [
-            MockDevice("mock-mobo", "ASRock X870 Pro RS (mock)", "USB",
+            MockDevice("mock-mobo", "ASRock X870 Pro RS", "USB",
                        [Zone("logo", "Logo"), Zone("argb1", "AIO ARGB Header", led_count=24)]),
-            MockDevice("mock-ram", "ADATA XPG DDR5 (mock)", "SMBus",
+            MockDevice("mock-ram", "ADATA XPG DDR5", "SMBus",
                        [Zone(f"dimm{i}", f"DIMM {i}", led_count=8) for i in range(2)]),
-            MockDevice("mock-gpu", "ASRock RX 9070 XT (mock)", "GPU I2C",
+            MockDevice("mock-gpu", "ASRock RX 9070 XT", "GPU I2C",
                        [Zone("argb", "ARGB Header"), Zone("top", "Top Side"), Zone("fan", "Fan")]),
         ]

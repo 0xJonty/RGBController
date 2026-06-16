@@ -62,7 +62,7 @@ def _speed_byte(speed: int) -> int:
 class ASRockGPUDevice(BaseDevice):
     def __init__(self, adl: ADL):
         zones = [Zone(k, CHANNEL_NAMES[k]) for k in CHANNELS]
-        super().__init__("asrock-gpu", "ASRock RX 9070 XT (GPU I2C)", "GPU I2C", zones)
+        super().__init__("asrock-gpu", "ASRock RX 9070 XT", "GPU I2C", zones)
         self._adl = adl
         self._initialize()
 
