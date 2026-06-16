@@ -80,6 +80,16 @@ class App:
 
         self._build()
 
+        # Set window/taskbar icon to match the tray icon
+        try:
+            from PIL import ImageTk
+            from .tray import make_app_icon
+            _ico = make_app_icon(256)
+            self._app_icon = ImageTk.PhotoImage(_ico)
+            self.root.iconphoto(True, self._app_icon)
+        except Exception:
+            pass
+
         if engine.devices:
             self._select_device(engine.devices[0])
         if start_minimized:

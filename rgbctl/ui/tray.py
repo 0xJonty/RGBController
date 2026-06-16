@@ -12,16 +12,42 @@ import threading
 from ..core import presets as presets_mod
 
 
-def _make_icon_image():
-    from PIL import Image, ImageDraw
+def make_app_icon(size: int = 256):
+    """Return a PIL RGBA Image for the app icon at the requested size.
 
-    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    Design: dark circle bg, purple ring, three RGB LED dots (matches app theme).
+    """
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    # simple RGB rings as the tray glyph
-    d.ellipse((8, 8, 56, 56), outline=(255, 0, 0), width=6)
-    d.ellipse((18, 18, 46, 46), outline=(0, 255, 0), width=6)
-    d.ellipse((26, 26, 38, 38), fill=(0, 0, 255))
+    # Dark circular background
+    d.ellipse([0, 0, size - 1, size - 1], fill=(30, 30, 30, 255))
+    # Purple accent ring
+    ring_w = max(2, size // 18)
+    ring_pad = max(3, size // 12)
+    d.ellipse(
+        [ring_pad, ring_pad, size - 1 - ring_pad, size - 1 - ring_pad],
+        outline=(124, 58, 237),
+        width=ring_w,
+    )
+    # Three RGB LED dots in a triangle
+    dot_r = max(2, size // 10)
+    cx, cy = size // 2, size // 2
+    off = size // 4
+    # Red — top-left
+    rx, ry = int(cx - off * 0.45), int(cy - off * 0.35)
+    d.ellipse([rx - dot_r, ry - dot_r, rx + dot_r, ry + dot_r], fill=(255, 80, 80))
+    # Green — top-right
+    gx, gy = int(cx + off * 0.45), int(cy - off * 0.35)
+    d.ellipse([gx - dot_r, gy - dot_r, gx + dot_r, gy + dot_r], fill=(80, 210, 110))
+    # Blue — bottom-center
+    bx, by = cx, int(cy + off * 0.5)
+    d.ellipse([bx - dot_r, by - dot_r, bx + dot_r, by + dot_r], fill=(100, 150, 255))
     return img
+
+
+def _make_icon_image():
+    return make_app_icon(64)
 
 
 class Tray:
