@@ -111,6 +111,42 @@ Controls are documented at each call site. The critical invariants:
 - PawnIO GPU SMBus: doesn't exist (PawnIO only handles system SMBus PIIX4/i801).
 - OpenRGB MR #5225: 404 on GitLab — doesn't exist.
 
+## Polychrome USB — SOLVED
+
+**Zone detection + color byte ordering both working on X870 Pro RS.**
+
+### Zone filtering
+
+- `_DISCONNECTED_ZONES = {0x02, 0x07}` — ARGB Header 1 and Audio/ARGB Header 3 physically
+  unplugged on this rig. Hardware cannot detect open connectors; excluded at probe time.
+- Connected zones: PCB (0x06), ARGB Header 2 (0x03), PCH (0x04), IO Cover (0x05), RGB
+  headers (0x00, 0x01). AIO pump/head is plugged into ARGB Header 2.
+
+### Color byte ordering
+
+Firmware `RGSWAP_CFG` register (0x04) returns `rgswap_byte = 0` for all zones on the
+X870 Pro RS — it is not a reliable per-zone signal and must not be used for ordering.
+
+Correct approach is zone-type-based, hardcoded in `_GRB_ZONES = {0x02, 0x03, 0x07}`:
+- **ARGB header zones** (0x02, 0x03, 0x07) → WS2812/SK6812 strips → GRB wire order →
+  `buf[5]=G, buf[6]=R, buf[7]=B`
+- **All other zones** (PCB, PCH, IO Cover, RGB headers) → standard RGB →
+  `buf[5]=R, buf[6]=G, buf[7]=B`
+
+### What not to retry
+
+- Dynamic `(rgswap_byte >> zid) & 1` bitmask: firmware returns 0 for every zone on this
+  board — breaks ARGB header color writes.
+- `RGSWAP_CFG` write-back: still performed (matches OpenRGB) but value is read-only noise.
+
+## Startup behaviour — SOLVED
+
+- No hardware write on launch unless a preset is found. Order: startup_preset → last_preset
+  → skip (LEDs hold current state until user interacts).
+- `last_preset` persisted to `settings.json` on every manual preset load in the UI.
+- Default console output: `Starting...` then `Ready` only. `-v`/`--verbose` flag enables
+  `logging.INFO` for device detection + color-change output.
+
 ## Hardware-validation TODOs
 
 - Polychrome zone-config parse offsets (not yet confirmed on X870 Pro RS revision).

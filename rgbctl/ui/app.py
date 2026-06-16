@@ -98,8 +98,17 @@ class App:
             w.destroy()
         self._zone_widgets.clear()
 
-        ttk.Label(self.right, text=device.name, font=("", 13, "bold")).pack(anchor=tk.W)
-        ttk.Label(self.right, text=f"Bus: {device.bus}", foreground="#888").pack(anchor=tk.W)
+        hdr = ttk.Frame(self.right)
+        hdr.pack(fill=tk.X)
+        ttk.Label(hdr, text=device.name, font=("", 13, "bold")).pack(side=tk.LEFT, anchor=tk.W)
+        ttk.Label(hdr, text=f"  [{device.bus}]", foreground="#888").pack(side=tk.LEFT, anchor=tk.W)
+
+        action_bar = ttk.Frame(self.right)
+        action_bar.pack(fill=tk.X, pady=(4, 0))
+        ttk.Button(action_bar, text="Select All",
+                   command=lambda: self._select_all(device)).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(action_bar, text="Pick Color",
+                   command=lambda: self._pick_color(device)).pack(side=tk.LEFT)
 
         # zone cards grid
         grid = ttk.Frame(self.right)
@@ -119,23 +128,35 @@ class App:
         ttk.Checkbutton(card, text="Enabled", variable=enabled,
                         command=lambda: self.engine.set_zone_enabled(
                             device.id, zone.key, enabled.get())).pack(anchor=tk.W)
-        ttk.Button(card, text="Pick color",
-                   command=lambda: self._pick_color(device, zone, swatch)).pack(fill=tk.X)
+
+        selected = tk.BooleanVar(value=True)
+        ttk.Checkbutton(card, text="Selected", variable=selected).pack(anchor=tk.W)
+
         if zone.led_count > 1:
             ttk.Label(card, text=f"{zone.led_count} LEDs", foreground="#888").pack(anchor=tk.W)
 
-        self._zone_widgets[(device.id, zone.key)] = {"swatch": swatch, "enabled": enabled}
+        self._zone_widgets[(device.id, zone.key)] = {
+            "swatch": swatch, "enabled": enabled, "selected": selected,
+        }
 
     # --- actions ---
 
-    def _pick_color(self, device, zone, swatch) -> None:
-        base = self.engine.base[device.id][zone.key]
-        rgb, hexv = colorchooser.askcolor(color=base.to_hex(), parent=self.root)
+    def _select_all(self, device) -> None:
+        for z in device.zones:
+            w = self._zone_widgets.get((device.id, z.key))
+            if w:
+                w["selected"].set(True)
+
+    def _pick_color(self, device) -> None:
+        rgb, hexv = colorchooser.askcolor(parent=self.root)
         if rgb is None:
             return
         color = RGB(round(rgb[0]), round(rgb[1]), round(rgb[2]))
-        swatch.configure(bg=color.to_hex())
-        self.engine.set_zone_color(device.id, zone.key, color)
+        for z in device.zones:
+            w = self._zone_widgets.get((device.id, z.key))
+            if w and w["selected"].get():
+                w["swatch"].configure(bg=color.to_hex())
+                self.engine.set_zone_color(device.id, z.key, color)
 
     def _on_mode(self) -> None:
         self.engine.set_mode(self.mode_var.get(), self.speed_var.get())
