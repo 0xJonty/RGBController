@@ -21,7 +21,7 @@ SignalRGB packet format (from ASRock GPU.js):
 ADL wire: ADL2_Display_WriteAndReadI2C(ctx, primaryAdapter, &req)
   req.iLine=1 (OEM), req.iAddress=0x6C (8-bit), req.iOffset=0, raw data — no count byte.
 
-Channels: ARGB Header = 3, Top Side = 6, Fan = 7.
+Channels: Top Side = 6, Fan = 7. (ARGB Header ch3 absent on this card)
 Address: 7-bit 0x36 -> 8-bit 0x6C.
 """
 
@@ -45,11 +45,11 @@ MODE_DIRECT = 0x01
 SPEED_DIRECT = 26
 
 CHANNELS = {
-    "argb": 3,   # ARGB Header
     "top": 6,    # Top Side
     "fan": 7,    # Fan
+    # ARGB Header (ch3) omitted — no physical header on RX 9070 XT Steel Legend
 }
-CHANNEL_NAMES = {"argb": "ARGB Header", "top": "Top Side", "fan": "Fan"}
+CHANNEL_NAMES = {"top": "Top Side", "fan": "Fan"}
 
 # Delay between zone writes — mirrors SignalRGB Render() device.pause(20).
 _INTER_ZONE_DELAY = 0.020

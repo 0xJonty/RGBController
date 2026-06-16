@@ -81,72 +81,35 @@ Controls are documented at each call site. The critical invariants:
 - GPU writes validate ASRock subvendor `0x1849` before issuing; Save-to-Hardware (NVRAM
   flash) is explicit-action only, never during normal color changes.
 
-## GPU RGB — current status (live-tested, transport working, protocol not yet working)
+## GPU RGB — SOLVED
 
-### Transport: SOLVED
+**Transport + protocol both working.** Two zones confirmed live on hardware.
 
-**Use ADL (`atiadlxx.dll`) raw I2C.** ADLX and PawnIO were both tested and rejected.
+### What works
 
-- **ADLX (`amdadlx64.dll`) — does NOT work**: `IADLXI2C::IsSupported` returns `supported=0`
-  on all 4 OEM lines for address `0x6C`. ADLX OEM lines are display engine I2C (DDC/EDID)
-  only; they refuse writes to non-display devices. `Write` returns `rc=3` (ADLX_FAIL).
-- **PawnIO GPU SMBus — N/A**: OpenRGB's PawnIO module only handles system SMBus (PIIX4/i801),
-  not GPU SMBus. No GPU SMBus PawnIO module exists.
-- **ADL (`atiadlxx.dll`) — WORKS**: `ADL2_Display_WriteAndReadI2C` succeeds. Critical fix:
-  use `ADL2_Adapter_Primary_Get` for the adapter index (`5` on this rig), NOT the
-  enumeration index (`0`). OpenRGB MR #2917 confirmed ADL raw I2C works on RDNA4.
-  `hw/adl_i2c.py` caches `self._primary` during `open()`.
-
-The 0x14 init responses are non-null (hardware is responding to I2C):
-```
-0x14/0x02 resp: 17005b0a0000000000000000
-0x14/0x01 resp: 09005c0a0000000000000000
-```
-
-Color writes (`0x10` command) return `ok` for all 3 zones (argb/top/fan). LEDs do not
-change — ADL accepts the packets but something in the protocol is wrong.
-
-### Protocol: NOT WORKING — next session picks up here
-
-**Source confirmed**: `ASRock GPU.js` is at  
-`C:\Users\jonty\AppData\Local\VortxEngine\app-2.5.54\Signal-x64\Plugins\AsRock\ASRock GPU.js`  
-Read it directly — on local Windows FS accessible from WSL.
-
-**Fixes applied this session** (test on Windows):
-- Speed byte changed from 1–10 to **26** (SignalRGB hardcodes 0x1A for direct mode)
-- Added **20ms inter-zone delay** (mirrors `device.pause(20)` in SignalRGB Render)
-- Init logging now shows `channel_bits` from bytes[4..5] of 0x14 responses
-
-**Key protocol facts confirmed from actual source**:
-- Color packet exact: `[0x10, 0x00, channelIdx, 1, R, G, B, 128, 255, 0, 26]` (11 bytes)
-- Init order: WriteReadBlock(0x14, 0x02) then WriteReadBlock(0x14, 0x01)
-- Channel detection: `resp[4] | (resp[5] << 8)` from 0x14/0x01 response = channelBits
-- Channel IDs confirmed from source channelNames array: 3=ARGB Header, 6=Top Side, 7=Fan
-- No commit/apply packet after color writes
-- No keepalive required per SignalRGB source
-
-**Open issue — 0x14 response reports no active channels**:
-- Our 0x14/0x01 response: `09005c0a0000000000000000`
-- resp[4]|resp[5]<<8 = 0 → channelBits=0 → no active channels
-- Possible causes: GPU not in PC-control mode; ADL read getting wrong bytes;
-  or real data is at bytes[2..3] (0x5c|(0x0a<<8)=0x0a5c has bits 3,6 set = ARGB+Top)
-
-**Diagnostic script**: `tests/gpu_diagnostic.py` — run on Windows, brute-forces all
-channels 0–10 and OEM lines 1–3 with 1s pause per channel so you can watch LEDs.
-
-**Next steps**:
-1. Run `tests/gpu_diagnostic.py` on Windows — watch for LED response on any channel.
-2. If ch 3/6/7 on OEM1 respond → speed=26 and delay were the fix; done.
-3. If different channel → update CHANNELS dict in asrock_gpu_adl.py.
-4. If different OEM line → update ADL_DL_I2C_LINE_OEM in hw/adl_i2c.py.
-5. If nothing → investigate whether Adrenalin must be stopped; try combined write+read
-   single ADL call (iAction=0x03); try iOffset=0x14 on read.
+- **Transport**: ADL (`atiadlxx.dll`) raw I2C via `ADL2_Display_WriteAndReadI2C`.
+  - Primary adapter index = **5** (from `ADL2_Adapter_Primary_Get`), not enum index 0.
+  - OEM line 1 (`ADL_DL_I2C_LINE_OEM = 1`). OEM2 fails (rc=-1). OEM3 works but irrelevant.
+  - 8-bit address `0x6C` (7-bit `0x36`).
+- **Protocol**: derived from `ASRock GPU.js` in SignalRGB (VortxEngine):
+  - Init: write `[0x14, 0x00, 0x02]` then `[0x14, 0x00, 0x01]`, read 12 bytes each (responses ok, channel_bits always 0 but irrelevant — hardcode channels).
+  - Color packet (12 bytes): `[0x10, 0x00, channel, 1, R, G, B, 128, 255, 0, 26, 0x00]`
+    - Speed byte = **26** (0x1A) hardcoded for direct/static mode.
+    - 12th byte = 0x00 — SignalRGB passes `iDataSize=12` with 11-byte data.
+  - **20ms delay between zone writes** (mirrors `device.pause(20)` in SignalRGB Render).
+  - No commit/apply packet. No keepalive required.
+- **Active channels** (RX 9070 XT Steel Legend): Top Side = 6, Fan = 7.
+  - ARGB Header (ch3) absent — no physical header on this card.
+  - channel_bits from 0x14 response = 0 on this rig; channels hardcoded in `CHANNELS` dict.
+- **Root cause of "LEDs not changing"**: SignalRGB (VortxEngine.exe) was running in
+  background with its own render loop overwriting writes. Must be closed before rgbctl runs.
 
 ### What not to retry
 
-- ADLX: confirmed dead end, don't revisit.
-- `ADL2_Adapter_Primary_Get` fallback to `_primary=0`: confirmed wrong — primary is 5.
-- `pci_config_read` / MMIO BAR approach for PawnIO: unnecessary, ADL works.
+- ADLX (`amdadlx64.dll`): `IADLXI2C::IsSupported` returns false on all OEM lines for 0x6C — display-only I2C.
+- `ADL2_Adapter_Primary_Get` fallback to 0: confirmed wrong — primary is 5.
+- PawnIO GPU SMBus: doesn't exist (PawnIO only handles system SMBus PIIX4/i801).
+- OpenRGB MR #5225: 404 on GitLab — doesn't exist.
 
 ## Hardware-validation TODOs
 
