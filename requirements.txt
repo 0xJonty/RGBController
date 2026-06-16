@@ -1,4 +1,5 @@
 # Runtime deps. Pinned for supply-chain hygiene (plan §8). Tkinter is stdlib.
+customtkinter==5.2.2   # Modern dark-mode UI widgets (built on Tkinter)
 hidapi==0.14.0.post4   # ASRock Polychrome USB (mobo + AIO)
 pystray==0.19.5        # system tray
 Pillow==10.4.0         # tray icon rendering
