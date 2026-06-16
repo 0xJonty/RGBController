@@ -43,6 +43,18 @@ def main() -> int:
         "--windowed",                 # no console (.pyw equivalent)
         "--onedir",
         "--add-data", f"{ROOT / 'modules'}{';'}modules",
+        # Backend modules are imported via __import__(f"rgbctl.backends.{name}", ...)
+        # in registry.py — PyInstaller can't see dynamic strings, so list them explicitly.
+        "--hidden-import", "rgbctl.backends.polychrome_usb",
+        "--hidden-import", "rgbctl.backends.asrock_gpu_adl",
+        "--hidden-import", "rgbctl.backends.ene_dram_smbus",
+        "--hidden-import", "rgbctl.backends.mock",
+        # hidapi is imported as "hid" at runtime inside polychrome_usb.detect().
+        "--hidden-import", "hid",
+        # pystray on Windows needs its win32 backend.
+        "--hidden-import", "pystray._win32",
+        # CustomTkinter loads theme JSON files at runtime; --collect-all bundles them.
+        "--collect-all", "customtkinter",
         str(ROOT / "main.pyw"),
     ]
     print(" ".join(args))
