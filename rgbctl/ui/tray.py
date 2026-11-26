@@ -2,14 +2,18 @@
 
 pystray runs its own loop; Tkinter must own the main thread, so the tray runs in a
 background thread and marshals window actions back via `root.after`. Optional: if
-pystray/Pillow are unavailable the app still works as a plain window (no tray).
+pystray is unavailable, or the tray icon cannot be built, the app still works as a plain
+window (no tray). Pillow itself is not optional: the colour picker imports it.
 """
 
 from __future__ import annotations
 
+import logging
 import threading
 
 from ..core import presets as presets_mod
+
+log = logging.getLogger(__name__)
 
 
 def make_app_icon(size: int = 256):
@@ -54,27 +58,34 @@ class Tray:
     def __init__(self, app):
         self.app = app
         self._icon = None
+        # The window calls this after a successful save so the tray lists the new
+        # preset without a restart (main.py needs no wiring for it).
+        app.on_presets_changed = self.refresh
 
-    def _load_preset(self, name: str):
+    def _load_preset(self, name: str) -> None:
         self.app.root.after(0, lambda: self.app.apply_preset(name, manual=True))
+
+    def _preset_items(self):
+        import pystray
+
+        # Re-read on every menu rebuild: pystray re-invokes a callable Menu each time it
+        # builds the native menu (start, update_menu(), after any item activation).
+        return tuple(
+            pystray.MenuItem(n, (lambda n: lambda *_: self._load_preset(n))(n))
+            for n in presets_mod.list_presets()
+        )
 
     def _build_menu(self):
         import pystray
 
-        preset_items = [
-            pystray.MenuItem(n, (lambda n: lambda *_: self._load_preset(n))(n))
-            for n in presets_mod.list_presets()
-        ]
-        presets_menu = pystray.Menu(*preset_items) if preset_items else None
-
-        items = [
+        return pystray.Menu(
             pystray.MenuItem("Open", lambda *_: self.app.root.after(0, self.app.show),
                              default=True),
-        ]
-        if presets_menu:
-            items.append(pystray.MenuItem("Load preset", presets_menu))
-        items.append(pystray.MenuItem("Quit", lambda *_: self.app.root.after(0, self.app.quit)))
-        return pystray.Menu(*items)
+            # A submenu item is only visible while its submenu has visible items, so
+            # this entry hides itself with zero presets and appears after the first save.
+            pystray.MenuItem("Load preset", pystray.Menu(self._preset_items)),
+            pystray.MenuItem("Quit", lambda *_: self.app.root.after(0, self.app.quit)),
+        )
 
     def start(self) -> bool:
         """Start the tray thread, or keep the window available without a tray."""
@@ -87,6 +98,18 @@ class Tray:
         threading.Thread(target=self._icon.run, daemon=True).start()
         return True
 
+    def refresh(self) -> None:
+        """Rebuild the native menu. Windows caches it, so external changes need this."""
+        if self._icon is None:
+            return
+        try:
+            self._icon.update_menu()
+        except Exception:
+            # A stale tray menu is cosmetic; never let it fail the save that triggered it.
+            log.warning("Could not refresh the tray menu.", exc_info=True)
+
     def stop(self) -> None:
+        if getattr(self.app, "on_presets_changed", None) == self.refresh:
+            self.app.on_presets_changed = None
         if self._icon:
             self._icon.stop()

@@ -1,8 +1,10 @@
-"""ADLX I2C wrapper — AMD's newer GPU library (amdadlx64.dll).
+"""ADLX I2C wrapper — AMD's newer GPU library (amdadlx64.dll). REJECTED, UNUSED.
 
-SignalRGB uses ADLX for AMD GPU I2C rather than the older ADL (atiadlxx.dll).
-ADLX's IADLXI2C::Write does a real wire transaction; ADL's silently returns OK
-on newer RDNA GPUs without touching hardware.
+Nothing imports this module; it is kept for reference only. On the RX 9070 XT,
+IADLXI2C::IsSupported returns false on every OEM line for address 0x6C (ADLX I2C is
+display-only), so it cannot reach the RGB controller. The shipped GPU path is ADL's
+ADL2_Display_WriteAndReadI2C on the primary adapter, which does drive the LEDs — see
+hw/adl_i2c.py and backends/asrock_gpu_adl.py.
 
 vtable indices from ADLX SDK Include/ISystem.h and Include/II2C.h:
   IADLXSystem (singleton — no Acquire/Release at vtable start):

@@ -10,7 +10,7 @@ Layout:
   │    RAM             │  [Select All]                                   │
   │    GPU             │  ──────────────────────────────────────────────  │
   │ ─────────────────  │  ┌──────────┐ ┌──────────┐ ┌──────────┐        │
-  │ PRESETS            │  │ Zone A   │ │ Zone B   │ │ Zone C   │        │
+  │ PRESETS [Schedule…]│  │ Zone A   │ │ Zone B   │ │ Zone C   │        │
   │  [preset v]        │  │ ████████ │ │ ████████ │ │ ████████ │        │
   │  [Save]  [Load]    │  │ ☑ Enabled│ │ ☑ Enabled│ │ ☑ Enabled│        │
   │ ─────────────────  │  │ ☑ Selected│ │ ☑ Selected│ │ ☑ Sel   │        │
@@ -18,13 +18,19 @@ Layout:
   │  [static v]        │                                                 │
   │ SPEED              │                                                 │
   │  [──────●──]       │                                                 │
+  │                    │                                                 │
+  │ Write failed: …    │                                                 │
   +────────────────────+─────────────────────────────────────────────────+
+
+'Schedule…' opens the daily preset-switch editor. The 'Write failed: …' line is pinned
+to the bottom of the sidebar and is empty unless a device write is failing.
 """
 
 from __future__ import annotations
 
 import logging
 import tkinter as tk
+from collections.abc import Callable
 from tkinter import messagebox, simpledialog
 
 import customtkinter as ctk
@@ -33,6 +39,7 @@ from ..core import presets as presets_mod
 from ..core.color import MODES, RGB
 from ..core.engine import Engine
 from ..core.schedule import DailySchedule, Scheduler, parse_time
+from .coalesce import Coalescer
 from .color_picker import InlineColorPicker
 
 log = logging.getLogger(__name__)
@@ -48,7 +55,13 @@ _ACCH    = "#6D28D9"
 _TEXT    = "#F1F5F9"
 _DIM     = "#64748B"
 _BORDER  = "#2D2D2D"
+_WARN    = "#FCA5A5"
 _RADIUS  = 12
+
+# A picker drag fires far faster than the rig can be written (USB round-trips, the
+# GPU's 20 ms inter-zone delay), so writes are coalesced to at most one per window.
+_WRITE_COALESCE_MS = 40
+_FAILURE_POLL_MS = 500
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("dark-blue")
@@ -70,6 +83,8 @@ class App:
     def __init__(self, engine: Engine, schedule: DailySchedule):
         self.engine = engine
         self.on_close = None
+        # Set by the tray so a newly saved preset appears in its menu.
+        self.on_presets_changed: Callable[[], None] | None = None
         self.scheduler = Scheduler(schedule, self.apply_preset)
         self._zone_widgets: dict[tuple[str, str], dict] = {}
         self._dev_buttons: list[ctk.CTkButton] = []
@@ -82,6 +97,13 @@ class App:
         self.root.minsize(820, 520)
         self.root.configure(fg_color=_BG)
         self.root.protocol("WM_DELETE_WINDOW", self._on_window_close)
+
+        self._writes: Coalescer[RGB] = Coalescer(
+            self.engine.set_zone_colors, self.root.after, self.root.after_cancel,
+            _WRITE_COALESCE_MS,
+        )
+        self._status_text = ""
+        self._status_job: str | None = None
 
         self._build()
 
@@ -97,6 +119,7 @@ class App:
 
         if engine.devices:
             self._select_device(engine.devices[0])
+        self._poll_failures()
 
     # ── Layout ────────────────────────────────────────────────────────────────
 
@@ -108,6 +131,14 @@ class App:
         sb = ctk.CTkFrame(self.root, width=220, corner_radius=0, fg_color=_SURFACE)
         sb.pack(side=tk.LEFT, fill=tk.Y)
         sb.pack_propagate(False)
+
+        # Packed first so it keeps its space at the bottom however short the window is.
+        # Hardware failures surface here, never as a dialog: the scheduler runs unattended.
+        self._status = ctk.CTkLabel(
+            sb, text="", text_color=_WARN, font=ctk.CTkFont(size=11),
+            wraplength=190, justify="left", anchor="w",
+        )
+        self._status.pack(side=tk.BOTTOM, fill=tk.X, padx=20, pady=(0, 14))
 
         # Logo
         ctk.CTkLabel(
@@ -239,6 +270,7 @@ class App:
     # ── Device rendering ──────────────────────────────────────────────────────
 
     def _select_device(self, device) -> None:
+        self._writes.flush_now()
         self._active_device = device
         for i, d in enumerate(self.engine.devices):
             if i >= len(self._dev_buttons):
@@ -359,8 +391,7 @@ class App:
             font=ctk.CTkFont(size=12), text_color=_TEXT,
             fg_color=_ACCENT, hover_color=_ACCH,
             border_color=_BORDER, checkmark_color="#FFFFFF",
-            command=lambda: self.engine.set_zone_enabled(
-                device.id, zone.key, enabled.get()),
+            command=lambda: self._set_enabled(device, zone.key, enabled.get()),
         ).pack(anchor=tk.W, padx=14, pady=2)
 
         selected = tk.BooleanVar(value=True)
@@ -385,12 +416,22 @@ class App:
     # ── Actions ───────────────────────────────────────────────────────────────
 
     def _apply_color(self, device, color: RGB) -> None:
-        """Called by the inline picker on every colour change."""
+        """Called by the inline picker on every colour change.
+
+        Swatches update now; the hardware gets one batched write for all selected
+        zones per coalescing window, always ending with the latest color.
+        """
+        changed: dict[str, RGB] = {}
         for z in device.zones:
             w = self._zone_widgets.get((device.id, z.key))
             if w and w["selected"].get():
                 w["swatch"].configure(fg_color=color.to_hex())
-                self.engine.set_zone_color(device.id, z.key, color)
+                changed[z.key] = color
+        self._writes.update(device.id, changed)
+
+    def _set_enabled(self, device, zone_key: str, on: bool) -> None:
+        self._writes.flush_now()  # keep write order: pending colors land first
+        self.engine.set_zone_enabled(device.id, zone_key, on)
 
     def _select_all(self, device) -> None:
         for z in device.zones:
@@ -399,14 +440,35 @@ class App:
                 w["selected"].set(True)
 
     def _on_mode(self) -> None:
-        self.engine.set_mode(self.mode_var.get(), int(self.speed_var.get()))
+        mode, speed = self.mode_var.get(), int(self.speed_var.get())
+        # The slider fires on every pixel of a drag; only a real change reaches the
+        # engine. A mode change restarts it and rewrites the rig; a static speed-only
+        # change only records the speed (see Engine.set_mode).
+        if (mode, speed) == (self.engine.mode, self.engine.speed):
+            return
+        self._writes.flush_now()
+        self.engine.set_mode(mode, speed)
 
     def _save_preset(self) -> None:
-        name = simpledialog.askstring("Save preset", "Preset name:", parent=self.root)
-        if not name:
+        typed = simpledialog.askstring("Save preset", "Preset name:", parent=self.root)
+        if not typed or not typed.strip():
             return
+        typed = typed.strip()
+        # Decide the written name first, so every dialog names the file actually saved.
+        plan = presets_mod.plan_save(typed)
+        renamed = f'"{typed}" will be saved as "{plan.final}".' if plan.renamed else ""
+        if plan.replaces:
+            replace = f'A preset named "{plan.final}" already exists. Replace it?'
+            if not messagebox.askyesno(
+                "Replace preset", f"{renamed}\n\n{replace}" if renamed else replace,
+                parent=self.root,
+            ):
+                return
+        elif renamed and not messagebox.askokcancel("Save preset", renamed, parent=self.root):
+            return
+        self._writes.flush_now()  # the snapshot must include the latest picker color
         try:
-            name = presets_mod.save(self.engine.snapshot_preset(name))
+            name = presets_mod.save(self.engine.snapshot_preset(plan.final))
         except OSError:
             messagebox.showerror("Save preset", "The preset could not be saved.", parent=self.root)
             return
@@ -414,6 +476,8 @@ class App:
         self.preset_combo.configure(values=vals if vals else [""])
         self.preset_combo.set(name)
         self.scheduler.preset_saved(name)
+        if self.on_presets_changed:
+            self.on_presets_changed()
 
     def _load_preset(self) -> None:
         name = self.preset_combo.get()
@@ -424,6 +488,8 @@ class App:
         preset = presets_mod.load(name)
         if preset is None:
             return False
+        # Stale picker colors queued before this load must not overwrite the preset.
+        self._writes.discard()
         self.engine.apply_preset(preset)
         if manual:
             self.scheduler.manual_override()
@@ -528,6 +594,17 @@ class App:
         dialog.grab_set()
         fields[0][1].focus_set()
 
+    def _poll_failures(self) -> None:
+        """Mirror the engine's per-device write outcome into the sidebar status line."""
+        failed = self.engine.failures()
+        names = [d.name for d in self.engine.devices if d.id in failed]
+        names += sorted(i for i in failed if i not in {d.id for d in self.engine.devices})
+        text = f"Write failed: {', '.join(names)}" if names else ""
+        if text != self._status_text:
+            self._status_text = text
+            self._status.configure(text=text)
+        self._status_job = self.root.after(_FAILURE_POLL_MS, self._poll_failures)
+
     def _on_window_close(self) -> None:
         if self.on_close:
             self.on_close()
@@ -542,11 +619,16 @@ class App:
         self.root.focus_force()
 
     def hide(self) -> None:
+        self._writes.flush_now()
         self.root.withdraw()
 
     def run(self) -> None:
         self.root.mainloop()
 
     def quit(self) -> None:
+        self._writes.flush_now()  # also cancels its timer before the root goes away
+        if self._status_job is not None:
+            self.root.after_cancel(self._status_job)
+            self._status_job = None
         self.root.quit()
         self.root.destroy()

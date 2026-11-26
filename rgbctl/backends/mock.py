@@ -1,7 +1,10 @@
 """Mock backend — lets the full UI / preset / effect stack run with no hardware.
 
-Used for development on WSL/Linux and as a smoke test on any machine. Mirrors the
-real device topology (mobo + AIO, RAM, GPU) so the UI looks identical to production.
+Used for development on WSL/Linux and as a smoke test on any machine. Approximates
+the real device topology (mobo + AIO, RAM, GPU), but the zone sets differ: the mobo
+exposes only two zones, the mock GPU keeps an ARGB Header zone the real card lacks, and
+mock RAM is one device with two DIMM zones where the real backend makes one device per
+DIMM.
 Enabled only when RGBCTL_MOCK=1 (so it never appears on the real Windows host).
 """
 
@@ -33,3 +36,7 @@ class MockBackend:
             MockDevice("mock-gpu", "ASRock RX 9070 XT", "GPU I2C",
                        [Zone("argb", "ARGB Header"), Zone("top", "Top Side"), Zone("fan", "Fan")]),
         ]
+
+    def close(self) -> None:
+        pass  # no transport opened
+

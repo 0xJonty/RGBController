@@ -1,0 +1,28 @@
+# Build environment for build.py. Tested target: CPython 3.12 x64 on Windows 11.
+# Install into a fresh venv:  pip install -r requirements-build.txt
+# build.py refuses to build unless the interpreter is that target and every == pin
+# below (and in requirements.txt) matches the installed version; --allow-unpinned
+# overrides. It also warns about any installed distribution that no file pins, and
+# each build records the outcome and its full environment in
+# dist/rgbctl/BUILD-MANIFEST.txt.
+#
+# requirements.txt stays minimal: the app's direct imports only. Everything else that
+# the bundle or the PyInstaller toolchain pulls in transitively is pinned here, because
+# the build environment is what decides which versions ship.
+#
+# PyInstaller 6.13.0 and its helpers are inferred from the build machine's Windows
+# Python 3.12 install; the bundle itself does not record the PyInstaller version.
+-r requirements.txt
+pyinstaller==6.13.0
+pyinstaller-hooks-contrib==2026.4
+altgraph==0.17.5
+pefile==2023.2.7
+pywin32-ctypes==0.2.3
+
+# Transitive dependencies. packaging 26.1 and setuptools 82.0.1 match the build
+# machine's Windows Python 3.12 install; darkdetect 0.8.0 and six 1.17.0 are absent from
+# that install and match its Python 3.14 install. The working bundle records none of them.
+darkdetect==0.8.0      # customtkinter -> bundled
+packaging==26.1        # customtkinter, PyInstaller -> bundled
+six==1.17.0            # pystray -> bundled
+setuptools==82.0.1     # PyInstaller toolchain (also a declared hidapi dependency)

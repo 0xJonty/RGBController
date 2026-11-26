@@ -2,7 +2,7 @@
 
 SECURITY: presets may be shared between users. We use JSON (never pickle) and
 validate/clamp every field on load so a malicious or corrupt preset cannot inject
-code or push out-of-range values toward hardware. See plan §6.
+code or push out-of-range values toward hardware.
 """
 
 from __future__ import annotations
@@ -18,6 +18,14 @@ from .color import MODES, RGB
 CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / "rgbctl"
 PRESET_DIR = CONFIG_DIR / "presets"
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
+
+MAX_NAME = 64
+# Windows maps these stems to devices even with an extension ("CON.json"): saving a
+# preset under one would open the device, not a file. Superscript digits count too.
+_RESERVED = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"{p}{d}" for p in ("COM", "LPT") for d in "0123456789\u00b9\u00b2\u00b3"}
+)
 
 
 @dataclass
@@ -73,9 +81,23 @@ class Preset:
                         color = RGB.from_hex(str(st.get("color", "#ffffff")))
                     except (ValueError, IndexError):
                         color = RGB(255, 255, 255)
-                    out[str(zkey)] = ZoneState(color, bool(st.get("enabled", True)))
+                    out[str(zkey)] = ZoneState(color, _parse_enabled(st.get("enabled", True)))
                 zones[str(dev)] = out
         return Preset(name=name, mode=mode, speed=speed, zones=zones)
+
+
+def _parse_enabled(value: object) -> bool:
+    # bool("false") is True, so a hand-edited preset could silently enable a zone.
+    # Accept only unambiguous spellings; anything else falls back to the default.
+    if isinstance(value, bool):  # before int: bool is an int subclass
+        return value
+    if isinstance(value, int):
+        return value != 0  # 0 -> False; 1 (and any other int) -> True
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("true", "false"):
+            return text == "true"
+    return True
 
 
 def _ensure_dirs() -> None:
@@ -101,10 +123,59 @@ def _write_json(path: Path, data: dict) -> None:
         temp.unlink(missing_ok=True)
 
 
+def safe_name(name: str) -> str:
+    """The file stem `save(name)` writes: filtered, capped, never a Windows device name."""
+    safe = "".join(c for c in str(name) if c.isalnum() or c in " -_").strip()
+    safe = safe[:MAX_NAME].rstrip(" .")  # Windows drops trailing dots/spaces silently
+    if not safe:
+        return "unnamed"
+    if safe.upper() in _RESERVED:
+        safe += "_"
+    return safe
+
+
+def find_existing(name: str) -> str | None:
+    """The saved preset that saving `name` would replace, if any.
+
+    Case-insensitive because the Windows file system is: "Night" and "night" are one
+    file there, so a save under either name replaces the other.
+    """
+    target = safe_name(name).upper()
+    return next((n for n in list_presets() if n.upper() == target), None)
+
+
+@dataclass(frozen=True)
+class SavePlan:
+    """What saving a typed name will do, decided before anything is written.
+
+    `final` is the exact file stem `save()` will write: the existing preset's spelling
+    on a case-insensitive clash, else `safe_name(typed)`. `replaces` is True when that
+    overwrites a saved preset; `renamed` when `final` differs from the stripped input,
+    so the user must be shown the name that is actually used.
+    """
+
+    final: str
+    replaces: bool
+    renamed: bool
+
+
+def plan_save(typed: str) -> SavePlan:
+    typed = str(typed).strip()
+    safe = safe_name(typed)
+    existing = find_existing(safe)
+    # Keep the existing file's spelling: on Windows "night" overwrites "Night.json"
+    # anyway, and schedule entries refer to the preset by that name.
+    final = existing if existing is not None else safe
+    return SavePlan(final=final, replaces=existing is not None, renamed=final != typed)
+
+
 def save(preset: Preset) -> str:
+    """Write the preset under `safe_name(preset.name)` and return that final name."""
     _ensure_dirs()
-    safe = "".join(c for c in preset.name if c.isalnum() or c in " -_").strip() or "unnamed"
-    _write_json(PRESET_DIR / f"{safe}.json", preset.to_json())
+    safe = safe_name(preset.name)
+    data = preset.to_json()
+    data["name"] = safe  # the stored name always matches the file it lives in
+    _write_json(PRESET_DIR / f"{safe}.json", data)
     return safe
 
 

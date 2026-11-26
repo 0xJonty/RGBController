@@ -1,4 +1,4 @@
-"""PawnIO SMBus transport — the single trust boundary to the kernel (plan §1, §2).
+"""PawnIO SMBus transport — the single trust boundary to the kernel (SECURITY §1, §2).
 
 PawnIO is a signed, scriptable kernel driver. We load ONE module (SmbusPIIX4.bin, AMD
 FCH) and issue SMBus transactions through it. Everything dangerous about this project
@@ -9,8 +9,9 @@ lives in this file, so the safety controls live here too:
   SECURITY §2  WRITE ALLOWLIST (brick prevention): DDR5 SPD EEPROM sits at 0x50-0x57 on
                the same bus; a stray write there can permanently corrupt RAM. Every
                write is rejected unless the target address is an RGB controller
-               (0x70-0x77). No caller can bypass this — it is enforced at the lowest
-               method, not in the backend.
+               (0x70-0x77). No caller can bypass this — `_xfer`, the one routine that
+               reaches the driver, re-checks the raw address itself before masking or
+               driver access, so even an internal caller cannot skip the guard.
 
 PawnIO C ABI (from PawnIOLib):
   pawnio_open(PHANDLE) / pawnio_load(HANDLE, blob, size) /
@@ -59,6 +60,11 @@ class WriteNotAllowed(Exception):
     """Raised when a write targets an address outside the RGB allowlist."""
 
 
+def _is_int(v: object) -> bool:
+    # bool is an int subclass; True/False are never meaningful addresses or directions.
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
 class PawnIOSMBus:
     def __init__(self, module_path: Path):
         self.module_path = Path(module_path)
@@ -85,23 +91,39 @@ class PawnIOSMBus:
         if blob is None:
             return False
 
-        if self._dll.pawnio_open(ctypes.byref(self._handle)) != 0:
+        try:
+            rc = self._dll.pawnio_open(ctypes.byref(self._handle))
+        except BaseException:
+            self._handle = HANDLE()  # never trust an out-param from a failed open
+            raise
+        if rc != 0:
             log.warning("pawnio_open failed")
+            self._handle = HANDLE()  # never trust an out-param from a failed open
             return False
-        hr = self._dll.pawnio_load(
-            self._handle, ctypes.create_string_buffer(blob), len(blob))
-        if hr != 0:
-            log.warning("pawnio_load(SmbusPIIX4) failed: 0x%08X", hr & 0xFFFFFFFF)
-            self._dll.pawnio_close(self._handle)
-            return False
+        # The handle is live from here on: any failure (non-zero status, a ctypes SEH
+        # OSError from the driver, MemoryError, KeyboardInterrupt) releases it before
+        # returning, because no caller owns this bus until open() returns True.
+        try:
+            hr = self._dll.pawnio_load(
+                self._handle, ctypes.create_string_buffer(blob), len(blob))
+            if hr != 0:
+                log.warning("pawnio_load(SmbusPIIX4) failed: 0x%08X", hr & 0xFFFFFFFF)
+                self.close()
+                return False
+        except BaseException:
+            self.close()  # idempotent
+            raise
         return True
 
     def close(self) -> None:
-        if self._dll and self._handle:
+        # Idempotent: the handle is cleared before the call so a second close (backend
+        # shutdown after a partial detect, or open() failure cleanup) is a no-op.
+        handle, self._handle = self._handle, HANDLE()
+        if self._dll is not None and handle:
             try:
-                self._dll.pawnio_close(self._handle)
-            except Exception:
-                pass
+                self._dll.pawnio_close(handle)
+            except Exception as e:
+                log.debug("pawnio_close failed: %s", e)
 
     # --- SECURITY §1: verified module load (fail closed) ---
 
@@ -114,7 +136,12 @@ class PawnIOSMBus:
             log.error("Refusing to load %s: no pinned hash (%s). Populate it from the "
                       "official PawnIO.Modules release.", self.module_path.name, sha_file.name)
             return None
-        expected = sha_file.read_text().split()[0].strip().lower()
+        fields = sha_file.read_text().split()
+        expected = fields[0].strip().lower() if fields else ""
+        if not expected:
+            log.error("Refusing to load %s: pinned hash file %s is empty.",
+                      self.module_path.name, sha_file.name)
+            return None
         blob = self.module_path.read_bytes()
         actual = hashlib.sha256(blob).hexdigest()
         if actual != expected:
@@ -139,7 +166,22 @@ class PawnIOSMBus:
     # --- transactions ---
 
     def _xfer(self, addr: int, read_write: int, command: int, txn: int, data: int = 0) -> int:
-        inputs = [addr & 0xFF, read_write, command & 0xFF, txn, data & 0xFFFF]
+        # SECURITY §2 — validate the RAW address before any masking or driver access.
+        # Only an exact I2C_SMBUS_READ counts as a read; anything else (including an
+        # unknown read_write value) is treated as a write and must pass the allowlist.
+        is_read = _is_int(read_write) and read_write == I2C_SMBUS_READ
+        if not is_read:
+            self._guard_write(addr)
+            if not (_is_int(read_write) and read_write == I2C_SMBUS_WRITE):
+                # Allowed address, but an unknown direction has no defined driver meaning.
+                raise ValueError(f"Unknown SMBus read_write value {read_write!r}")
+        if not _is_int(addr) or not 0 <= addr <= 0x7F:
+            # A masked 0x150 would alias to 0x50 (SPD), so out-of-range never reaches the
+            # driver, even for reads.
+            raise ValueError(f"Invalid 7-bit SMBus address {addr!r}")
+        if self._dll is None or not self._handle:
+            raise OSError("PawnIO SMBus is not open")
+        inputs = [addr, read_write, command & 0xFF, txn, data & 0xFFFF]
         in_buf = (UINT64 * len(inputs))(*inputs)
         out_buf = (UINT64 * 1)()
         ret_n = SIZE_T(0)
@@ -152,10 +194,15 @@ class PawnIOSMBus:
 
     def _guard_write(self, addr: int) -> None:
         # SECURITY §2 — the chokepoint. Any write outside the RGB allowlist is fatal.
-        if addr not in RGB_WRITE_ALLOWLIST:
-            where = "SPD EEPROM" if addr in SPD_RANGE else "non-RGB address"
+        # The int check matters: 0x70.0 hashes equal to 0x70 and would pass `in`.
+        if not _is_int(addr) or addr not in RGB_WRITE_ALLOWLIST:
+            if not _is_int(addr):
+                target, where = repr(addr), "non-integer address"
+            else:
+                target = f"0x{addr:02X}"
+                where = "SPD EEPROM" if addr in SPD_RANGE else "non-RGB address"
             raise WriteNotAllowed(
-                f"Blocked SMBus write to 0x{addr:02X} ({where}). Writes are restricted "
+                f"Blocked SMBus write to {target} ({where}). Writes are restricted "
                 f"to RGB controllers 0x70-0x77 to prevent hardware corruption.")
 
     # public, allowlist-guarded
@@ -167,7 +214,8 @@ class PawnIOSMBus:
         self._guard_write(addr)
         self._xfer(addr, I2C_SMBUS_WRITE, cmd, I2C_SMBUS_WORD_DATA, value)
 
-    # reads are unrestricted (detection probes 0x70-0x77 only in practice)
+    # reads are not allowlisted (detection probes 0x70-0x77 only in practice), but
+    # `_xfer` still rejects anything that is not a valid 7-bit address
     def read_byte_data(self, addr: int, cmd: int) -> int:
         return self._xfer(addr, I2C_SMBUS_READ, cmd, I2C_SMBUS_BYTE_DATA)
 

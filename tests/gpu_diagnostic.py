@@ -1,196 +1,171 @@
-"""GPU RGB diagnostic — run on Windows with admin to probe protocol.
+"""GPU RGB diagnostic — identification by default; active I2C only on explicit request.
 
-Tests multiple channel numbers, OEM lines, and packet variants to find
-what actually makes the RX 9070 XT LEDs respond.
+Runs on Windows against real hardware. Not collected by pytest (filename), and importing
+it performs no I/O: everything happens in main().
 
-Usage (Windows, from repo root):
-    python tests/gpu_diagnostic.py
+Usage (from repo root):
+    python tests/gpu_diagnostic.py                   # identify: zero I2C transactions
+    python tests/gpu_diagnostic.py --test init       # 0x14 init queries (writes + reads)
+    python tests/gpu_diagnostic.py --test colors     # init, then R/G on channels 6 and 7
+    python tests/gpu_diagnostic.py --test colors --channels 3 6 7
+
+Active tests require (1) --test, (2) a verified target: the ADL primary adapter's card is
+exactly one of the backend's SUPPORTED_CARDS (VEN_, DEV_ and full SUBSYS_; a subvendor
+match such as ASRock 0x1849 is not enough) and (3) typing YES at the prompt. They use the
+same ADL transport as the app: OEM line 1, address 0x6C, primary adapter only.
 """
 
 from __future__ import annotations
 
-import ctypes
+import argparse
+import os
 import sys
 import time
-from ctypes import c_char_p, c_int, c_void_p
+from typing import Callable, Sequence
 
-ADL_OK = 0
-ADL_DL_I2C_ACTIONREAD  = 0x01
-ADL_DL_I2C_ACTIONWRITE = 0x02
-ADL_DL_I2C_LINE_OEM  = 1
-ADL_DL_I2C_LINE_OEM2 = 2
-ADL_DL_I2C_LINE_OEM3 = 3
+# Script run puts tests/ on sys.path; the package lives one level up. Path math only.
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
-I2C_ADDR_8BIT = 0x6C  # 7-bit 0x36 << 1
-ASROCK_SUBVENDOR = 0x1849
-ADL_MAX_PATH = 256
+from rgbctl.backends.asrock_gpu_adl import (  # noqa: E402
+    CHANNELS,
+    I2C_ADDR_8BIT,
+    INIT_RESPONSE_LEN,
+    INIT_SUBCMDS,
+    SUPPORTED_CARDS,
+    _INTER_ZONE_DELAY,
+    color_packet,
+    init_packet,
+)
+from rgbctl.core.color import RGB  # noqa: E402
+from rgbctl.hw.adl_i2c import ADL, ADLAdapter, correlate_primary  # noqa: E402
 
-_ADL_MALLOC = ctypes.CFUNCTYPE(c_void_p, c_int)
-
-@_ADL_MALLOC
-def _malloc(size):
-    return ctypes.cast(ctypes.create_string_buffer(size), c_void_p).value
-
-
-class AdapterInfo(ctypes.Structure):
-    _fields_ = [
-        ("iSize", c_int), ("iAdapterIndex", c_int),
-        ("strUDID", ctypes.c_char * ADL_MAX_PATH),
-        ("iBusNumber", c_int), ("iDeviceNumber", c_int),
-        ("iFunctionNumber", c_int), ("iVendorID", c_int),
-        ("strAdapterName", ctypes.c_char * ADL_MAX_PATH),
-        ("strDisplayName", ctypes.c_char * ADL_MAX_PATH),
-        ("iPresent", c_int), ("iExist", c_int),
-        ("strDriverPath", ctypes.c_char * ADL_MAX_PATH),
-        ("strDriverPathExt", ctypes.c_char * ADL_MAX_PATH),
-        ("strPNPString", ctypes.c_char * ADL_MAX_PATH),
-        ("iOSDisplayIndex", c_int),
-    ]
+KNOWN_CHANNELS = tuple(CHANNELS.values())  # (6, 7): Top Side, Fan
+_TEST_COLORS = (RGB(255, 0, 0), RGB(0, 255, 0), RGB(0, 0, 255))
 
 
-class ADLI2C(ctypes.Structure):
-    _fields_ = [
-        ("iSize", c_int), ("iLine", c_int), ("iAddress", c_int),
-        ("iOffset", c_int), ("iAction", c_int), ("iSpeed", c_int),
-        ("iDataSize", c_int), ("pcData", c_char_p),
-    ]
+def support_status(a: ADLAdapter, supported=SUPPORTED_CARDS) -> str:
+    """Why this adapter's card is or is not a supported target (by identity alone)."""
+    if not a.pnp:
+        return "no PNP string: identity comes from other indices at the same PCI location"
+    ident = a.identity
+    if ident is None:
+        return "not supported: PNP string is not a complete PCI\\VEN_&DEV_&SUBSYS_ identity"
+    if ident in supported:
+        return f"supported: {ident}"
+    why = f"not supported: {ident} is not in the supported set"
+    if any(ident.subsystem & 0xFFFF == s.subsystem & 0xFFFF for s in supported):
+        why += (f" (same board-partner subvendor 0x{a.subvendor:04X}, different card; "
+                "adding it requires live validation of its channels)")
+    return why
 
 
-def _adl_write(lib, ctx, primary, line, addr8, data):
-    buf = ctypes.create_string_buffer(bytes(data), max(1, len(data)))
-    req = ADLI2C(
-        iSize=ctypes.sizeof(ADLI2C), iLine=line, iAddress=addr8,
-        iOffset=0, iAction=ADL_DL_I2C_ACTIONWRITE, iSpeed=100,
-        iDataSize=len(data), pcData=ctypes.cast(buf, c_char_p),
-    )
-    return lib.ADL2_Display_WriteAndReadI2C(ctx, primary, ctypes.byref(req))
+def print_adapters(adapters: Sequence[ADLAdapter], primary: int | None) -> None:
+    print("Supported cards: " + ", ".join(sorted(map(str, SUPPORTED_CARDS))))
+    print(f"{'idx':>4}  {'pci':<10} {'exist':<5}  {'ven':<4} {'dev':<4} {'subsys':<8}  pnp")
+    for a in adapters:
+        mark = "*" if a.index == primary else " "
+        loc = "%d:%d.%d" % a.location
+        print(f"{mark}{a.index:>3}  {loc:<10} {str(a.exists):<5}  "
+              f"{a.vendor:04X} {a.device_id:04X} {a.subsystem:08X}  {a.pnp}")
+        print(f"      -> {support_status(a)}")
+    print("(* = ADL primary display adapter)")
 
 
-def _adl_read(lib, ctx, primary, line, addr8, length):
-    buf = ctypes.create_string_buffer(length)
-    req = ADLI2C(
-        iSize=ctypes.sizeof(ADLI2C), iLine=line, iAddress=addr8,
-        iOffset=0, iAction=ADL_DL_I2C_ACTIONREAD, iSpeed=100,
-        iDataSize=length, pcData=ctypes.cast(buf, c_char_p),
-    )
-    rc = lib.ADL2_Display_WriteAndReadI2C(ctx, primary, ctypes.byref(req))
-    return rc, bytes(buf[:length])
+def identify(adl: ADL) -> ADLAdapter | None:
+    """Report the enumeration and whether the primary is a supported card. No I2C."""
+    primary = adl.primary
+    adapters = adl.adapters()
+    print(f"ADL primary adapter: {primary}")
+    print_adapters(adapters, primary)
+    if primary is None:
+        return None
+    card, reason = correlate_primary(adapters, primary, SUPPORTED_CARDS)
+    if card is None:
+        print(f"NOT VERIFIED: {reason}")
+    else:
+        print(f"VERIFIED: primary adapter {card.index} is a supported card {card.identity} "
+              f"(PCI {'%d:%d.%d' % card.location})")
+    return card
 
 
-def _parse_subvendor(pnp: bytes) -> int:
-    s = pnp.decode(errors="ignore").upper()
-    i = s.find("SUBSYS_")
-    if i < 0:
-        return 0
+def run_init(adl: ADL) -> None:
+    for subcmd in INIT_SUBCMDS:
+        ok = adl.write(I2C_ADDR_8BIT, init_packet(subcmd))
+        resp = adl.read(I2C_ADDR_8BIT, INIT_RESPONSE_LEN)
+        bits = (resp[4] | (resp[5] << 8)) if resp else 0
+        print(f"  0x14/0x{subcmd:02X}: write={'ok' if ok else 'FAILED'} "
+              f"resp={resp.hex() if resp else None} channel_bits=0x{bits:04X}")
+
+
+def run_colors(adl: ADL, channels: Sequence[int]) -> None:
+    for i, ch in enumerate(channels):
+        if i:
+            time.sleep(_INTER_ZONE_DELAY)  # known-good gap between color packets
+        c = _TEST_COLORS[i % len(_TEST_COLORS)]
+        ok = adl.write(I2C_ADDR_8BIT, color_packet(ch, c))
+        print(f"  ch={ch:2d} rgb=({c.r},{c.g},{c.b}) {'ok' if ok else 'FAILED'}")
+    print("Check which zone shows which color.")
+
+
+def _channel(v: str) -> int:
+    ch = int(v, 0)
+    if not 0 <= ch <= 15:  # channel_bits is a 16-bit mask
+        raise argparse.ArgumentTypeError("channel must be 0-15")
+    return ch
+
+
+def main(argv: Sequence[str] | None = None, input_fn: Callable[[str], str] = input) -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--test", choices=("init", "colors"),
+                   help="active I2C test (default: identification only, no I2C)")
+    p.add_argument("--channels", type=_channel, nargs="+",
+                   help="color test channels (default: known channels 6 7)")
+    args = p.parse_args(argv)
+    if args.channels and args.test != "colors":
+        p.error("--channels requires --test colors")
+
+    adl = ADL()
+    if not adl.open():
+        print("FAIL: ADL unavailable (DLL missing, context create or primary lookup failed)")
+        return 1
     try:
-        return int(s[i + 7:i + 15], 16) & 0xFFFF
-    except ValueError:
+        card = identify(adl)
+        if args.test is None:
+            return 0 if card else 2
+        if card is None:
+            print("Refusing active test: target not verified.")
+            return 2
+
+        channels = tuple(args.channels or KNOWN_CHANNELS)
+        print("=" * 60)
+        print("IMPORTANT: Close SignalRGB (VortxEngine) before running.")
+        print("If it runs in background its render loop overwrites writes.")
+        print("Task Manager -> end VortxEngine.exe if it is running.")
+        print("=" * 60)
+        print(f"About to write to ADL adapter {card.index}, OEM line 1, "
+              f"address 0x{I2C_ADDR_8BIT:02X}:")
+        print(f"  init: {', '.join(init_packet(s).hex(' ') for s in INIT_SUBCMDS)}")
+        if args.test == "colors":
+            print(f"  colors on channel(s) {', '.join(map(str, channels))}")
+        if input_fn("Type YES to proceed: ").strip() != "YES":
+            print("Aborted.")
+            return 1
+        # Re-verify immediately before the first write; this also enables I2C.
+        if adl.select_target(SUPPORTED_CARDS) is None:
+            print("Refusing active test: target no longer verified.")
+            return 2
+
+        print("=== INIT SEQUENCE ===")
+        run_init(adl)
+        if args.test == "colors":
+            print("=== COLORS ===")
+            run_colors(adl, channels)
         return 0
-
-
-def main():
-    print("=" * 60)
-    print("IMPORTANT: Close SignalRGB (VortxEngine) before running.")
-    print("If it runs in background its render loop overwrites writes.")
-    print("Task Manager -> end VortxEngine.exe if it is running.")
-    print("=" * 60)
-    input("Press Enter when SignalRGB is closed...")
-
-    try:
-        lib = ctypes.windll.atiadlxx
-    except Exception as e:
-        print(f"FAIL: cannot load atiadlxx.dll: {e}")
-        sys.exit(1)
-
-    ctx = c_void_p()
-    rc = lib.ADL2_Main_Control_Create(_malloc, 1, ctypes.byref(ctx))
-    if rc != ADL_OK:
-        print(f"FAIL: ADL2_Main_Control_Create rc={rc}")
-        sys.exit(1)
-
-    primary = c_int(-1)
-    lib.ADL2_Adapter_Primary_Get(ctx, ctypes.byref(primary))
-    primary_idx = primary.value
-    print(f"ADL primary adapter: {primary_idx}")
-
-    # Find ASRock adapter
-    num = c_int(0)
-    lib.ADL2_Adapter_NumberOfAdapters_Get(ctx, ctypes.byref(num))
-    arr = (AdapterInfo * num.value)()
-    lib.ADL2_Adapter_AdapterInfo_Get(ctx, arr, ctypes.sizeof(arr))
-    asrock_idx = None
-    for a in arr:
-        sv = _parse_subvendor(a.strPNPString)
-        if sv == ASROCK_SUBVENDOR:
-            print(f"ASRock adapter: idx={a.iAdapterIndex} bus={a.iBusNumber}")
-            asrock_idx = a.iAdapterIndex
-
-    print()
-
-    # ------------------------------------------------------------------ init
-    print("=== INIT SEQUENCE ===")
-    CHANNEL_NAMES = ["?","?","?","ARGB","?","?","Top","Fan","?","?","?"]
-    for line_name, line_val in [("OEM1", 1), ("OEM2", 2), ("OEM3", 3)]:
-        print(f"\n--- Line {line_name} ---")
-        for subcmd in (0x02, 0x01):
-            pkt = bytes([0x14, 0x00, subcmd])
-            rc_w = _adl_write(lib, ctx, primary_idx, line_val, I2C_ADDR_8BIT, pkt)
-            rc_r, resp = _adl_read(lib, ctx, primary_idx, line_val, I2C_ADDR_8BIT, 12)
-            cb = resp[4] | (resp[5] << 8) if len(resp) >= 6 else 0
-            print(f"  0x14/0x{subcmd:02X}: write_rc={rc_w} read_rc={rc_r} resp={resp.hex()} channel_bits=0x{cb:04X}")
-            if cb:
-                bits = [i for i in range(16) if cb & (1 << i)]
-                print(f"    -> active channels: {bits} = {[CHANNEL_NAMES[b] for b in bits if b < len(CHANNEL_NAMES)]}")
-
-    # ------------------------------------------------------------------ color brute-force (OEM1)
-    print("\n=== CHANNEL BRUTE-FORCE (OEM1, red=#FF0000) ===")
-    print("Trying each channel 0-10 with R=255 G=0 B=0 speed=26")
-    print("Watch LEDs as each channel is written...\n")
-
-    # Re-init
-    for subcmd in (0x02, 0x01):
-        _adl_write(lib, ctx, primary_idx, ADL_DL_I2C_LINE_OEM, I2C_ADDR_8BIT, bytes([0x14, 0x00, subcmd]))
-        _adl_read(lib, ctx, primary_idx, ADL_DL_I2C_LINE_OEM, I2C_ADDR_8BIT, 12)
-        time.sleep(0.05)
-
-    for ch in range(11):
-        pkt = bytes([0x10, 0x00, ch, 1, 255, 0, 0, 128, 255, 0, 26, 0])  # 12 bytes (iDataSize=12)
-        rc_w = _adl_write(lib, ctx, primary_idx, ADL_DL_I2C_LINE_OEM, I2C_ADDR_8BIT, pkt)
-        name = CHANNEL_NAMES[ch] if ch < len(CHANNEL_NAMES) else "?"
-        print(f"  ch={ch:2d} ({name:10s}): write_rc={rc_w}   <- watch LEDs now")
-        time.sleep(1.0)   # pause to observe
-
-    # ------------------------------------------------------------------ confirm known channels with delay
-    print("\n=== SIGNALRGB EXACT CHANNELS + DELAY (ch 3,6,7) ===")
-    for subcmd in (0x02, 0x01):
-        _adl_write(lib, ctx, primary_idx, ADL_DL_I2C_LINE_OEM, I2C_ADDR_8BIT, bytes([0x14, 0x00, subcmd]))
-        _adl_read(lib, ctx, primary_idx, ADL_DL_I2C_LINE_OEM, I2C_ADDR_8BIT, 12)
-        time.sleep(0.05)
-
-    for ch, name, r, g, b in [(3, "ARGB", 255, 0, 0), (6, "Top", 0, 255, 0), (7, "Fan", 0, 0, 255)]:
-        pkt = bytes([0x10, 0x00, ch, 1, r, g, b, 128, 255, 0, 26, 0])  # 12 bytes
-        rc_w = _adl_write(lib, ctx, primary_idx, ADL_DL_I2C_LINE_OEM, I2C_ADDR_8BIT, pkt)
-        print(f"  ch={ch} ({name}): rgb=({r},{g},{b}) rc={rc_w}")
-        time.sleep(0.020)
-
-    # Hold colors for 5s by re-sending every 100ms — rules out controller timeout
-    print("\nHolding ch3=RED ch6=GREEN ch7=BLUE for 5s (100ms refresh loop)...")
-    hold_pkts = [
-        (3, bytes([0x10, 0x00, 3, 1, 255, 0, 0, 128, 255, 0, 26, 0])),
-        (6, bytes([0x10, 0x00, 6, 1, 0, 255, 0, 128, 255, 0, 26, 0])),
-        (7, bytes([0x10, 0x00, 7, 1, 0, 0, 255, 128, 255, 0, 26, 0])),
-    ]
-    deadline = time.time() + 5.0
-    while time.time() < deadline:
-        for ch, pkt in hold_pkts:
-            _adl_write(lib, ctx, primary_idx, ADL_DL_I2C_LINE_OEM, I2C_ADDR_8BIT, pkt)
-            time.sleep(0.020)
-        time.sleep(0.020)
-    print("Hold complete — did LEDs show R/G/B on separate zones?")
-
-    print("\nDiagnostic complete.")
-    lib.ADL2_Main_Control_Destroy(ctx)
+    finally:
+        adl.close()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

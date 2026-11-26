@@ -1,10 +1,14 @@
-# Runtime deps. Pinned for supply-chain hygiene (plan §8). Tkinter is stdlib.
+# Runtime dependencies, each pinned exactly (supply-chain hygiene; reproducible
+# release builds). Tested target: CPython 3.12 x64 on Windows 11. customtkinter and
+# numpy match the *.dist-info in the working bundle. That bundle ships no metadata for
+# hidapi, pystray or Pillow, so those pins are carried over unverified.
+# Tkinter is stdlib. Direct dependencies only: their transitive dependencies
+# (darkdetect, packaging, six, setuptools) and the PyInstaller toolchain are
+# pinned in requirements-build.txt, which release builds install.
 customtkinter==5.2.2   # Modern dark-mode UI widgets (built on Tkinter)
-numpy>=1.24            # fast HSV wheel generation in color picker
-hidapi==0.14.0.post4   # ASRock Polychrome USB (mobo + AIO)
+numpy==2.5.5           # fast HSV wheel generation in color picker
+hidapi==0.14.0.post4   # ASRock Polychrome USB (mobo + AIO); imported as "hid"
 pystray==0.19.5        # system tray
-Pillow==10.4.0         # tray icon rendering
+Pillow==10.4.0         # colour picker + tray/window icon (required by the GUI)
 
-# Dev/build only:
-# pyinstaller==6.13.0
-# pytest==8.3.3
+# Dev/test only, not needed to build: pytest

@@ -2,8 +2,8 @@
 
 One effect engine for every device — backends never implement effects themselves.
 `effect_frame()` is a pure function: given an effect name, elapsed time, and the
-base color, it returns the RGB to push to a zone this tick. The UI/tray runs a
-single timer that calls each device's `apply()` with the computed frame.
+base color, it returns the RGB to push to a zone this tick. The engine's single
+animation thread (core/engine.py) calls each device's `apply()` with the computed frame.
 """
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ def effect_frame(mode: str, base: RGB, t: float, speed: int) -> RGB:
         # Sweep hue at full saturation/value, ignore base hue.
         return _from_hsv(phase, 1.0, 1.0)
     if mode == "rainbow":
-        # Same as cycle here (single-zone); multi-LED zones offset per-LED downstream.
+        # Same as cycle (one colour per zone); no backend offsets the hue per LED yet.
         return _from_hsv(phase, 1.0, 1.0)
     return base
 
