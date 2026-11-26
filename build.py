@@ -1,7 +1,7 @@
 """Build a Windows --onedir bundle with PyInstaller.
 
---onedir starts faster than --onefile (no per-launch unpack) — important for the
-boot-time `--apply-quit` path. Bundles the modules/ dir (PawnIO .bin + pinned hash).
+--onedir starts faster than --onefile (no per-launch unpack). Bundles the modules/
+directory (PawnIO .bin + pinned hash) and stages the installer beside the bundle.
 
 SECURITY (plan §1, §8): this script verifies the bundled SmbusPIIX4.bin against its
 pinned SHA-256 sidecar before building, so a tampered module can't ship in a release.
@@ -12,6 +12,7 @@ Run on Windows:  python build.py
 from __future__ import annotations
 
 import hashlib
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -26,7 +27,8 @@ def _verify_module() -> None:
         print("WARNING: modules/SmbusPIIX4.bin or its .sha256 is missing; "
               "RAM (SMBus) control will be disabled at runtime until added.")
         return
-    expected = MODULE_SHA.read_text().split()[0].strip().lower()
+    fields = MODULE_SHA.read_text().split()
+    expected = fields[0].lower() if fields else ""
     actual = hashlib.sha256(MODULE.read_bytes()).hexdigest()
     if actual != expected:
         raise SystemExit(f"ABORT: SmbusPIIX4.bin hash mismatch (expected {expected}, "
@@ -35,6 +37,8 @@ def _verify_module() -> None:
 
 
 def main() -> int:
+    if sys.platform != "win32":
+        raise SystemExit("Run build.py with Windows Python.")
     _verify_module()
     args = [
         sys.executable, "-m", "PyInstaller",
@@ -42,7 +46,7 @@ def main() -> int:
         "--name", "rgbctl",
         "--windowed",                 # no console (.pyw equivalent)
         "--onedir",
-        "--add-data", f"{ROOT / 'modules'}{';'}modules",
+        "--add-data", f"{ROOT / 'modules'};modules",
         # Backend modules are imported via __import__(f"rgbctl.backends.{name}", ...)
         # in registry.py — PyInstaller can't see dynamic strings, so list them explicitly.
         "--hidden-import", "rgbctl.backends.polychrome_usb",
@@ -58,7 +62,11 @@ def main() -> int:
         str(ROOT / "main.pyw"),
     ]
     print(" ".join(args))
-    return subprocess.call(args)
+    result = subprocess.call(args, cwd=ROOT)
+    if result == 0:
+        for name in ("Install RGBController.cmd", "Install RGBController.ps1"):
+            shutil.copyfile(ROOT / "scripts" / name, ROOT / "dist" / name)
+    return result
 
 
 if __name__ == "__main__":

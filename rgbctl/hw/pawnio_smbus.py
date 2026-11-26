@@ -24,6 +24,7 @@ import ctypes
 import hashlib
 import logging
 import os
+import sys
 from pathlib import Path
 
 log = logging.getLogger("rgbctl.pawnio")
@@ -47,10 +48,11 @@ HRESULT = ctypes.c_long
 
 # PawnIO installs to a dedicated directory not added to PATH by default.
 _PAWNIO_DLL_CANDIDATES = [
-    "PawnIOLib",                                         # on PATH or system32
     r"C:\Program Files\PawnIO\PawnIOLib.dll",
     r"C:\Program Files (x86)\PawnIO\PawnIOLib.dll",
+    "PawnIOLib.dll",                                     # System32
 ]
+_LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
 
 
 class WriteNotAllowed(Exception):
@@ -68,7 +70,7 @@ class PawnIOSMBus:
     def open(self) -> bool:
         for candidate in _PAWNIO_DLL_CANDIDATES:
             try:
-                self._dll = ctypes.WinDLL(candidate)
+                self._dll = ctypes.WinDLL(candidate, winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32)
                 log.info("Loaded PawnIOLib from: %s", candidate)
                 break
             except Exception:
@@ -172,7 +174,6 @@ class PawnIOSMBus:
 
 def default_module_path() -> Path:
     """modules/SmbusPIIX4.bin next to the app (or its PyInstaller _internal)."""
-    base = Path(os.environ.get("RGBCTL_MODULE_DIR", "")) if os.environ.get("RGBCTL_MODULE_DIR") else None
-    if base:
-        return base / "SmbusPIIX4.bin"
+    if not getattr(sys, "frozen", False) and (base := os.environ.get("RGBCTL_MODULE_DIR")):
+        return Path(base) / "SmbusPIIX4.bin"
     return Path(__file__).resolve().parents[2] / "modules" / "SmbusPIIX4.bin"

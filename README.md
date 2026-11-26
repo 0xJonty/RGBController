@@ -22,7 +22,7 @@ driven here over AMD's ADL I2C interface.
   adding a device is one backend class.
 - **One effect engine** (`core/engine.py`): static mode writes once and idles at 0% CPU
   (key for the always-on case); animated modes run a single 30 Hz loop for all devices.
-- **One-shot + tray hybrid**: `--apply-quit` applies the boot preset and exits (near-zero
+- **One-shot + tray hybrid**: `--apply-quit` applies the configured startup preset and exits (near-zero
   idle RAM); launch the full app only to change settings.
 
 ---
@@ -69,7 +69,7 @@ need RAM control — the app runs fine without it.
 ```powershell
 python main.pyw                # full window (tray-resident)
 python main.pyw --minimized    # start hidden in tray
-python main.pyw --apply-quit   # apply startup preset, exit (boot path)
+python main.pyw --apply-quit   # apply the configured startup preset once
 ```
 
 > **Dev / cross-platform:** `RGBCTL_MOCK=1 python main.pyw` runs with simulated devices
@@ -79,26 +79,22 @@ python main.pyw --apply-quit   # apply startup preset, exit (boot path)
 
 ## Build a Windows exe
 
-Produces a `--onedir` bundle in `dist/rgbctl/` via PyInstaller. `--onedir` starts faster
-than `--onefile` (no per-launch extraction) — important for the `--apply-quit` boot path.
+Produces a `--onedir` bundle in `dist/rgbctl/` via PyInstaller. Build with Windows
+Python from a local Windows drive.
 
 ```powershell
-pip install pyinstaller
+pip install -r requirements.txt pyinstaller==6.13.0
 python build.py
 ```
 
 The build script verifies `SmbusPIIX4.bin` against its pinned SHA-256 before bundling —
 a tampered module aborts the build rather than shipping in a release.
 
-To add a Windows Startup entry (apply-and-exit at login):
-
-```python
-from rgbctl.autostart import install
-install()
-```
-
-This creates a plain non-admin Startup shortcut (`--apply-quit`). No scheduled task,
-no UAC bypass — see Security section.
+Quit any running RGBController from the tray, then open `dist/Install RGBController.cmd`
+and approve the administrator prompt under your Windows account. Setup installs the bundle
+in `C:\Program Files\RGBController`, adds a Start menu shortcut, and starts the elevated
+tray app. Windows starts it again at your next sign-in. You can disable the entry named
+`RGBController-<user SID>` in Task Scheduler.
 
 ---
 
@@ -106,7 +102,7 @@ no UAC bypass — see Security section.
 
 The interface uses **CustomTkinter** for a native dark-mode look on Windows 11.
 
-- **Sidebar**: device list, preset picker (save/load), mode selector, speed slider.
+- **Sidebar** has the device list, preset picker, schedule, mode selector, and speed slider.
 - **Device panel**: inline HSV colour picker (wheel + brightness bar) embedded directly
   above the zone grid — no separate dialog. Drag the wheel to pick hue/saturation; drag
   the brightness bar to adjust value.
@@ -121,13 +117,18 @@ The interface uses **CustomTkinter** for a native dark-mode look on Windows 11.
 
 ## Startup behaviour
 
-On launch the app checks (in order):
+On launch the tray app applies the active scheduled profile if it is available. Otherwise
+it tries `startup_preset` and then `last_preset`. With no available profile, the current
+hardware state holds. `--apply-quit` applies just the configured startup preset as a
+single static frame.
 
-1. `startup_preset` setting → apply and optionally exit (`--apply-quit`).
-2. `last_preset` (persisted to `settings.json` on every manual load) → apply silently.
-3. Neither set → skip; hardware holds whatever state it was in.
+Choose **Schedule…** beside **Presets** to edit the schedule. The defaults are **RGB-OFF at
+12:45 AM** and **RGB-ON at 8:30 AM**, using Windows local time. Save the named presets or
+pick existing ones. The tray app catches up on a missed switch when the PC wakes. Manually
+loading a preset holds until the next switch.
 
-No hardware write happens at launch unless a preset is found.
+Opening the app again brings the existing window forward. Starting a fresh bundled
+instance from the Start menu requests administrator approval for RAM control.
 
 ---
 
@@ -144,8 +145,9 @@ Controls are documented at each call site.
    `hw/pawnio_smbus.py` rejects every write outside `0x70–0x77`, enforced at the lowest
    method so no caller can bypass it. Verified by `tests/test_smbus_guard.py`.
 3. **Least privilege**: USB HID and GPU I2C need no admin; only RAM SMBus does.
-4. **Autostart**: plain non-admin Startup shortcut (`--apply-quit`). No auto-elevated
-   scheduled task — Defender flags that pattern as an escalation vector.
+4. **Autostart** uses a per-user interactive sign-in task registered by administrator-approved
+   setup. The task runs the protected Program Files copy. The packaged PawnIO module and
+   hash live in the same protected install.
 5. **GPU validation**: ADL validates ASRock subvendor `0x1849` and probes address `0x36`
    before any write. Save-to-Hardware (NVRAM flash) is an explicit user action only —
    never triggered during normal colour changes.

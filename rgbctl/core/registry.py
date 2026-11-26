@@ -9,6 +9,7 @@ app launch on any machine, with or without each piece of hardware.
 from __future__ import annotations
 
 import logging
+import os
 
 from .device import Device
 
@@ -21,6 +22,8 @@ def _backends():
 
     from ..backends.mock import MockBackend
     backends.append(MockBackend())
+    if os.environ.get("RGBCTL_MOCK") == "1":
+        return backends
 
     for modname, clsname in (
         ("polychrome_usb", "PolychromeUSBBackend"),

@@ -23,15 +23,19 @@ Layout:
 
 from __future__ import annotations
 
+import logging
 import tkinter as tk
-from tkinter import simpledialog
+from tkinter import messagebox, simpledialog
 
 import customtkinter as ctk
 
 from ..core import presets as presets_mod
 from ..core.color import MODES, RGB
 from ..core.engine import Engine
+from ..core.schedule import DailySchedule, Scheduler, parse_time
 from .color_picker import InlineColorPicker
+
+log = logging.getLogger(__name__)
 
 # ── Theme ────────────────────────────────────────────────────────────────────
 
@@ -63,9 +67,10 @@ def _section_label(parent: ctk.CTkFrame, text: str) -> None:
 
 
 class App:
-    def __init__(self, engine: Engine, start_minimized: bool = False, on_close=None):
+    def __init__(self, engine: Engine, schedule: DailySchedule):
         self.engine = engine
-        self.on_close = on_close
+        self.on_close = None
+        self.scheduler = Scheduler(schedule, self.apply_preset)
         self._zone_widgets: dict[tuple[str, str], dict] = {}
         self._dev_buttons: list[ctk.CTkButton] = []
         self._active_device = None
@@ -92,8 +97,6 @@ class App:
 
         if engine.devices:
             self._select_device(engine.devices[0])
-        if start_minimized:
-            self.root.withdraw()
 
     # ── Layout ────────────────────────────────────────────────────────────────
 
@@ -154,7 +157,17 @@ class App:
         _sep(sb)
 
         # Presets
-        _section_label(sb, "PRESETS")
+        preset_header = ctk.CTkFrame(sb, fg_color="transparent")
+        preset_header.pack(fill=tk.X, padx=12, pady=(4, 4))
+        ctk.CTkLabel(
+            preset_header, text="PRESETS",
+            font=ctk.CTkFont(size=10, weight="bold"), text_color=_DIM,
+        ).pack(side=tk.LEFT, padx=(8, 0))
+        ctk.CTkButton(
+            preset_header, text="Schedule…", width=84, height=26,
+            fg_color=_RAISED, hover_color=_BORDER, text_color=_TEXT,
+            font=ctk.CTkFont(size=12), corner_radius=8, command=self._edit_schedule,
+        ).pack(side=tk.RIGHT)
         preset_vals = presets_mod.list_presets()
         self.preset_combo = ctk.CTkComboBox(
             sb,
@@ -392,20 +405,128 @@ class App:
         name = simpledialog.askstring("Save preset", "Preset name:", parent=self.root)
         if not name:
             return
-        presets_mod.save(self.engine.snapshot_preset(name))
+        try:
+            name = presets_mod.save(self.engine.snapshot_preset(name))
+        except OSError:
+            messagebox.showerror("Save preset", "The preset could not be saved.", parent=self.root)
+            return
         vals = presets_mod.list_presets()
         self.preset_combo.configure(values=vals if vals else [""])
+        self.preset_combo.set(name)
+        self.scheduler.preset_saved(name)
 
     def _load_preset(self) -> None:
         name = self.preset_combo.get()
-        if not name:
-            return
-        p = presets_mod.load(name)
-        if p:
-            self.engine.apply_preset(p)
-            presets_mod.save_last_preset(name)
-            if self._active_device:
-                self._render_device(self._active_device)
+        if name and not self.apply_preset(name, manual=True):
+            messagebox.showerror("Load preset", "The preset could not be loaded.", parent=self.root)
+
+    def apply_preset(self, name: str, *, manual: bool = False) -> bool:
+        preset = presets_mod.load(name)
+        if preset is None:
+            return False
+        self.engine.apply_preset(preset)
+        if manual:
+            self.scheduler.manual_override()
+            try:
+                presets_mod.save_last_preset(name)
+            except OSError:
+                log.warning("Could not remember the last loaded preset.", exc_info=True)
+        self.preset_combo.set(name)
+        self.mode_var.set(self.engine.mode)
+        self.speed_var.set(self.engine.speed)
+        if self._active_device:
+            device = self._active_device
+            for zone in device.zones:
+                widgets = self._zone_widgets[(device.id, zone.key)]
+                widgets["enabled"].set(self.engine.enabled[device.id][zone.key])
+                widgets["swatch"].configure(fg_color=self.engine.base[device.id][zone.key].to_hex())
+            if self._color_picker and device.zones:
+                self._color_picker.set_color(self.engine.base[device.id][device.zones[0].key])
+        return True
+
+    def _edit_schedule(self) -> None:
+        schedule = self.scheduler.schedule
+        names = presets_mod.list_presets()
+        dialog = ctk.CTkToplevel(self.root, fg_color=_SURFACE)
+        dialog.title("Profile schedule")
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+
+        enabled = ctk.CTkCheckBox(
+            dialog, text="Switch profiles every day", fg_color=_ACCENT, hover_color=_ACCH,
+        )
+        enabled.grid(row=0, column=0, columnspan=3, sticky="w", padx=20, pady=(18, 12))
+        if schedule.enabled:
+            enabled.select()
+
+        ctk.CTkLabel(dialog, text="Profile").grid(row=1, column=1, sticky="w", padx=(12, 8))
+        ctk.CTkLabel(dialog, text="Time (24-hour)").grid(
+            row=1, column=2, sticky="w", padx=(0, 20),
+        )
+
+        fields = []
+        for row, label, name, when in (
+            (2, "Night", schedule.night_preset, schedule.night_time),
+            (3, "Morning", schedule.morning_preset, schedule.morning_time),
+        ):
+            ctk.CTkLabel(dialog, text=label).grid(row=row, column=0, sticky="w", padx=(20, 0))
+            profile = ctk.CTkComboBox(
+                dialog, values=names or [""], state="readonly", width=165, border_color=_BORDER,
+                button_color=_ACCENT, button_hover_color=_ACCH,
+            )
+            profile.set(name)
+            profile.grid(row=row, column=1, padx=(12, 8), pady=4)
+            clock = ctk.CTkEntry(dialog, width=110, border_color=_BORDER)
+            clock.insert(0, when.strftime("%H:%M"))
+            clock.grid(row=row, column=2, padx=(0, 20), pady=4)
+            fields.append((profile, clock))
+
+        status = ctk.CTkLabel(dialog, text="", text_color="#FCA5A5", wraplength=344)
+        status.grid(row=4, column=0, columnspan=3, sticky="w", padx=20, pady=(2, 0))
+        if schedule.enabled and any(
+            name not in names for name in (schedule.night_preset, schedule.morning_preset)
+        ):
+            status.configure(text="Choose a saved profile for each switch.")
+
+        def save_schedule() -> None:
+            (night_profile, night_clock), (morning_profile, morning_clock) = fields
+            try:
+                updated = DailySchedule(
+                    bool(enabled.get()),
+                    parse_time(night_clock.get()), night_profile.get(),
+                    parse_time(morning_clock.get()), morning_profile.get(),
+                )
+                if updated.enabled and any(presets_mod.load(name) is None for name in (
+                    updated.night_preset, updated.morning_preset,
+                )):
+                    raise ValueError("Choose a saved, readable profile for each switch.")
+                settings = presets_mod.load_settings()
+                settings["schedule"] = updated.to_settings()
+                presets_mod.save_settings(settings)
+            except ValueError as exc:
+                status.configure(text=str(exc))
+                return
+            except OSError:
+                status.configure(text="The schedule could not be saved.")
+                return
+            self.scheduler.update(updated)
+            dialog.destroy()
+
+        actions = ctk.CTkFrame(dialog, fg_color="transparent")
+        actions.grid(row=5, column=0, columnspan=3, sticky="e", padx=20, pady=(8, 16))
+        ctk.CTkButton(
+            actions, text="Cancel", width=76, fg_color=_RAISED, hover_color=_BORDER,
+            command=dialog.destroy,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ctk.CTkButton(
+            actions, text="Save schedule", width=114, fg_color=_ACCENT, hover_color=_ACCH,
+            command=save_schedule,
+        ).pack(side=tk.LEFT)
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        dialog.bind("<Return>", lambda _event: save_schedule())
+        dialog.wait_visibility()
+        dialog.grab_set()
+        fields[0][1].focus_set()
 
     def _on_window_close(self) -> None:
         if self.on_close:
@@ -418,6 +539,7 @@ class App:
     def show(self) -> None:
         self.root.deiconify()
         self.root.lift()
+        self.root.focus_force()
 
     def hide(self) -> None:
         self.root.withdraw()
@@ -426,6 +548,5 @@ class App:
         self.root.mainloop()
 
     def quit(self) -> None:
-        self.engine.close()
         self.root.quit()
         self.root.destroy()

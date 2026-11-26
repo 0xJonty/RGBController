@@ -53,15 +53,10 @@ def _make_icon_image():
 class Tray:
     def __init__(self, app):
         self.app = app
-        self.engine = app.engine
         self._icon = None
 
     def _load_preset(self, name: str):
-        def do():
-            p = presets_mod.load(name)
-            if p:
-                self.engine.apply_preset(p)
-        self.app.root.after(0, do)
+        self.app.root.after(0, lambda: self.app.apply_preset(name, manual=True))
 
     def _build_menu(self):
         import pystray
@@ -78,20 +73,20 @@ class Tray:
         ]
         if presets_menu:
             items.append(pystray.MenuItem("Load preset", presets_menu))
-        items.append(pystray.MenuItem("Quit", lambda *_: self._quit()))
+        items.append(pystray.MenuItem("Quit", lambda *_: self.app.root.after(0, self.app.quit)))
         return pystray.Menu(*items)
 
-    def _quit(self):
+    def start(self) -> bool:
+        """Start the tray thread, or keep the window available without a tray."""
+        try:
+            import pystray
+
+            self._icon = pystray.Icon("rgbctl", _make_icon_image(), "rgbctl", self._build_menu())
+        except Exception:
+            return False
+        threading.Thread(target=self._icon.run, daemon=True).start()
+        return True
+
+    def stop(self) -> None:
         if self._icon:
             self._icon.stop()
-        self.app.root.after(0, self.app.quit)
-
-    def start(self) -> None:
-        """Start tray in a daemon thread. No-op (returns) if pystray missing."""
-        try:
-            import pystray  # noqa: F401
-        except Exception:
-            return
-        self._icon = __import__("pystray").Icon(
-            "rgbctl", _make_icon_image(), "rgbctl", self._build_menu())
-        threading.Thread(target=self._icon.run, daemon=True).start()

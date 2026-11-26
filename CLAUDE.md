@@ -18,7 +18,7 @@ pip install -r requirements.txt
 RGBCTL_MOCK=1 python main.pyw     # dev mode, simulated devices — works on Linux/WSL
 python main.pyw                   # full window (real hardware, Windows)
 python main.pyw --minimized       # start hidden in tray
-python main.pyw --apply-quit      # apply startup preset and exit (boot path)
+python main.pyw --apply-quit      # apply the configured startup preset once
 
 python build.py                   # PyInstaller --onedir bundle -> dist/rgbctl/ (Windows)
 ```
@@ -76,8 +76,9 @@ Controls are documented at each call site. The critical invariants:
   `tests/test_smbus_guard.py` is the gate; never loosen it without that test passing.
 - **Fail-closed module load**: `SmbusPIIX4.bin` only loads if its `*.bin.sha256` sidecar
   matches. Missing/mismatched hash → refuse (RAM control disabled, app still runs).
-- **No auto-elevated autostart**: `autostart.py` writes a plain non-admin Startup shortcut
-  only — an elevated no-UAC scheduled task is a Defender-flagged escalation vector.
+- **Elevated sign-in** uses the per-user interactive task registered by administrator-approved
+  setup. The task targets the protected bundle under Program Files. The frozen build loads
+  its PawnIO module and hash from the bundle.
 - GPU writes validate ASRock subvendor `0x1849` before issuing; Save-to-Hardware (NVRAM
   flash) is explicit-action only, never during normal color changes.
 
@@ -139,11 +140,15 @@ Correct approach is zone-type-based, hardcoded in `_GRB_ZONES = {0x02, 0x03, 0x0
   board — breaks ARGB header color writes.
 - `RGSWAP_CFG` write-back: still performed (matches OpenRGB) but value is read-only noise.
 
-## Startup behaviour — SOLVED
+## Startup behaviour
 
-- No hardware write on launch unless a preset is found. Order: startup_preset → last_preset
-  → skip (LEDs hold current state until user interacts).
-- `last_preset` persisted to `settings.json` on every manual preset load in the UI.
+- The tray app tries the current scheduled preset, then startup_preset, then last_preset.
+  Without an available preset, no hardware write occurs.
+- `core/schedule.py` resolves the latest daily switch in local time. The default schedule is
+  RGB-OFF at 00:45 and RGB-ON at 08:30. The Tk main loop polls while in the tray.
+- The window and tray persist manual preset loads to `settings.json` as `last_preset`.
+- `instance.py` prevents concurrent Windows launches from reaching hardware detection and
+  lets a second interactive launch request the running window.
 - Default console output: `Starting...` then `Ready` only. `-v`/`--verbose` flag enables
   `logging.INFO` for device detection + color-change output.
 

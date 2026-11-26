@@ -30,6 +30,7 @@ ADL_DL_I2C_LINE_OEM2 = 0x00000002
 ADL_DL_I2C_LINE_OEM3 = 0x00000003
 
 ADL_OK = 0
+_LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
 
 
 class AdapterInfo(ctypes.Structure):
@@ -91,7 +92,7 @@ class ADL:
 
     def open(self) -> bool:
         try:
-            self._lib = ctypes.windll.atiadlxx
+            self._lib = ctypes.WinDLL("atiadlxx.dll", winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32)
         except Exception as e:
             log.info("atiadlxx.dll not available: %s", e)
             return False

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -54,7 +55,7 @@ class Preset:
             mode = "static"
         try:
             speed = int(data.get("speed", 5))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             speed = 5
         speed = max(1, min(10, speed))
 
@@ -87,42 +88,62 @@ def list_presets() -> list[str]:
     return sorted(p.stem for p in PRESET_DIR.glob("*.json"))
 
 
-def save(preset: Preset) -> None:
+def _write_json(path: Path, data: dict) -> None:
+    handle = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, delete=False,
+    )
+    temp = Path(handle.name)
+    try:
+        with handle:
+            json.dump(data, handle, indent=2)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def save(preset: Preset) -> str:
     _ensure_dirs()
     safe = "".join(c for c in preset.name if c.isalnum() or c in " -_").strip() or "unnamed"
-    (PRESET_DIR / f"{safe}.json").write_text(json.dumps(preset.to_json(), indent=2))
+    _write_json(PRESET_DIR / f"{safe}.json", preset.to_json())
+    return safe
+
+
+def _preset_path(name: str) -> Path | None:
+    if not isinstance(name, str) or not name or any(c in name for c in "\\/:\0"):
+        return None
+    return PRESET_DIR / f"{name}.json"
 
 
 def load(name: str) -> Preset | None:
-    path = PRESET_DIR / f"{name}.json"
-    if not path.exists():
+    path = _preset_path(name)
+    if path is None:
         return None
     try:
-        return Preset.from_json(json.loads(path.read_text()))
-    except (json.JSONDecodeError, ValueError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return Preset.from_json(data) if isinstance(data, dict) else None
+    except (OSError, ValueError):
         return None
 
 
 def delete(name: str) -> None:
-    path = PRESET_DIR / f"{name}.json"
-    if path.exists():
-        path.unlink()
+    path = _preset_path(name)
+    if path is not None:
+        path.unlink(missing_ok=True)
 
 
 # --- app settings (startup preset, window prefs) ---
 
 def load_settings() -> dict:
-    if SETTINGS_FILE.exists():
-        try:
-            return json.loads(SETTINGS_FILE.read_text())
-        except json.JSONDecodeError:
-            pass
-    return {}
+    try:
+        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def save_settings(settings: dict) -> None:
     _ensure_dirs()
-    SETTINGS_FILE.write_text(json.dumps(settings, indent=2))
+    _write_json(SETTINGS_FILE, settings)
 
 
 def save_last_preset(name: str) -> None:

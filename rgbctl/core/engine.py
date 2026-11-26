@@ -103,7 +103,8 @@ class Engine:
     def stop(self) -> None:
         self._stop.set()
         if self._thread:
-            self._thread.join(timeout=1.0)
+            # Finish the current device write before starting another profile.
+            self._thread.join()
             self._thread = None
 
     def close(self) -> None:
