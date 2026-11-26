@@ -9,3 +9,5 @@ venv/
 # PawnIO kernel module + its pinned hash are machine/release specific — never commit.
 modules/*.bin
 modules/*.sha256
+
+/docs/
